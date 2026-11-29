@@ -7,7 +7,7 @@
         "build": "node esbuild.config.mjs production",
         "dev": "node esbuild.config.mjs",
         "format": "npx prettier --write .",
-        "lint": "npx prettier --check . && npx eslint src/",
+        "lint": "prettier --check . && tsc --noEmit && eslint --ext .ts src tests",
         "test": "jest",
         "changelog": "auto-changelog --template=compact --package && npx prettier --write CHANGELOG.md",
         "e2e": "make setup_e2e && wdio run ./wdio.conf.js"
@@ -41,9 +41,6 @@
         "ts-jest": "^29.1.1",
         "tslib": "2.6.1",
         "typescript": "5.1.6"
-    },
-    "dependencies": {
-        "pagerank.js": "^1.0.2"
     },
     "packageManager": "npm@8.18.0"
 }

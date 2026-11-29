@@ -9,18 +9,22 @@ jobs:
         runs-on: ubuntu-latest
 
         steps:
+            - uses: actions/checkout@v4
+
             - name: Setup Node
-              uses: actions/setup-node@v3
+              uses: actions/setup-node@v4
               with:
                   node-version: "20.x"
-
-            - uses: actions/checkout@v3
+                  cache: npm
 
             - name: Install Dependencies
-              run: npm install -g pnpm && pnpm install
+              run: npm ci
 
             - name: Lint
-              run: pnpm lint
+              run: npm run lint
 
             - name: Test
-              run: pnpm test
+              run: npm test
+
+            - name: Build
+              run: npm run build

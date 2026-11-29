@@ -56,26 +56,27 @@ Note that if you have the "Schedule During Weekend" setting disabled, but specif
 
 ## Requirements
 
-- pnpm
-- esbuild
-
-```
-brew install pnpm esbuild
-```
+- Node.js 20+ and npm
 
 to set up:
 
 ```
-pnpm install
+npm ci
 ```
 
-to build:
+to build (watch mode / production):
 
 ```
-pnpm dev
+npm run dev
+npm run build
 ```
 
-(Note to self: recently I've had to use `npm run dev`)
+to check:
+
+```
+npm run lint   # prettier, tsc, eslint
+npm test       # jest, with 100% coverage enforced on the logic modules
+```
 
 If you want to run repo inside your vault, need to link after building:
 

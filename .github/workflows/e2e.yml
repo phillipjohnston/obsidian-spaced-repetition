@@ -26,7 +26,7 @@ jobs:
                   sudo dpkg -i Obsidian.deb
 
             - name: Install NPM Dependencies
-              run: npm install -g pnpm && pnpm install
+              run: npm ci
 
             - name: Test
-              run: pnpm e2e
+              run: npm run e2e
