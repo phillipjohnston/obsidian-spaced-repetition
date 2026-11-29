@@ -28,6 +28,7 @@ import { RescheduleBacklogModal } from "src/reschedule";
 import { t } from "src/lang/helpers";
 import { appIcon } from "src/icons/appicon";
 import { ReviewCache, CachedNote, CACHE_VERSION } from "src/cache";
+import type { Moment } from "moment";
 
 interface PluginData {
     settings: SRSettings;
@@ -319,7 +320,7 @@ export default class SRPlugin extends Plugin {
         this.app.workspace.getLeavesOfType(DUE_TODAY_VIEW_TYPE).forEach((leaf) => leaf.detach());
     }
 
-    async sync(ignoreStats = false, forceFullRebuild = false): Promise<void> {
+    async sync(_ignoreStats = false, forceFullRebuild = false): Promise<void> {
         const startTime = Date.now();
 
         // Try to load cache if not already loaded
@@ -566,7 +567,7 @@ export default class SRPlugin extends Plugin {
         ) {
             noteIsNew = true;
             if (Object.prototype.hasOwnProperty.call(frontmatter, "sr-type")) {
-                let sr_type: string = frontmatter["sr-type"];
+                const sr_type: string = frontmatter["sr-type"];
                 if (sr_type === "geometric") {
                     interval = 1;
                     ease = -this.data.settings.geometricNoteFactor;
@@ -594,7 +595,7 @@ export default class SRPlugin extends Plugin {
                     ease = 0;
                     delayBeforeReview = 0;
                 } else {
-                    let linkTotal = 0,
+                    const linkTotal = 0,
                         linkPGTotal = 0,
                         totalLinkCount = 0;
 
@@ -622,6 +623,7 @@ export default class SRPlugin extends Plugin {
                     .valueOf();
         }
 
+        let due: Moment;
         if (response == ReviewResponse.Postpone) {
             // This injects jitter into the rescheduling process, so that you
             // don't postpone every card onto the same day
@@ -630,7 +632,7 @@ export default class SRPlugin extends Plugin {
             // note, which is not what we want
             // 10 days base with a random offset of [-5, 5]
             const postpone_interval = generatePostponeInterval(interval, 10, 5);
-            var due = calculateDueDate(postpone_interval, this.data.settings.scheduleWeekends);
+            due = calculateDueDate(postpone_interval, this.data.settings.scheduleWeekends);
             log_debug("Postponing for " + postpone_interval + " days");
         } else if (response == ReviewResponse.PostponeLong) {
             // This injects jitter into the rescheduling process, so that you
@@ -639,14 +641,14 @@ export default class SRPlugin extends Plugin {
             // note, which is not what we want
             // 25 days base with an offset of [-7, 7]
             const postpone_interval = generatePostponeInterval(interval, 25, 7);
-            var due = calculateDueDate(postpone_interval, this.data.settings.scheduleWeekends);
+            due = calculateDueDate(postpone_interval, this.data.settings.scheduleWeekends);
             log_debug("Postponing for " + postpone_interval + " days");
         } else if (
             response == ReviewResponse.DoubleInterval ||
             response == ReviewResponse.DoubleIntervalSchedule
         ) {
             interval = Math.min(interval * 2, this.data.settings.maximumInterval);
-            var due = calculateDueDate(interval, this.data.settings.scheduleWeekends);
+            due = calculateDueDate(interval, this.data.settings.scheduleWeekends);
             log_debug("Doubling interval to " + interval + " days");
         } else {
             const schedObj: Record<string, number> = schedule(
@@ -674,7 +676,7 @@ export default class SRPlugin extends Plugin {
                     variationWindow *= 2;
                 }
 
-                let jitter = Math.round(Math.random() * variationWindow);
+                const jitter = Math.round(Math.random() * variationWindow);
 
                 log_debug("Adding jitter to note schedule: " + jitter);
 
@@ -683,7 +685,7 @@ export default class SRPlugin extends Plugin {
 
             // Note that we're scheduling due date with the potentially jittered
             // interval, without impacting the actual interval itself.
-            var due = calculateDueDate(intervalWithJitter, this.data.settings.scheduleWeekends);
+            due = calculateDueDate(intervalWithJitter, this.data.settings.scheduleWeekends);
         }
 
         const dueString: string = due.format("YYYY-MM-DD");

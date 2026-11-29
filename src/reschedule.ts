@@ -22,7 +22,7 @@ function rescheduleDate(date: Date, days: number, includeWeekends: boolean): Dat
         let days_rem = days;
         while (days_rem) {
             date = incrementDay(date);
-            let day = date.getDay();
+            const day = date.getDay();
             if (day != 0 && day != 6) {
                 days_rem--;
             }
@@ -52,10 +52,10 @@ function findPastDueCount(deck: ReviewDeck, todayUnixTimestamp: number): number 
 }
 
 function formatDate(date: Date): string {
-    let year = date.getFullYear();
+    const year = date.getFullYear();
     // Months are 0-based, so we add 1
-    let month = (1 + date.getMonth()).toString().padStart(2, "0");
-    let day = date.getDate().toString().padStart(2, "0");
+    const month = (1 + date.getMonth()).toString().padStart(2, "0");
+    const day = date.getDate().toString().padStart(2, "0");
 
     return year + "-" + month + "-" + day;
 }
@@ -113,22 +113,22 @@ async function rescheduleNotes(
 
     log_debug("[Reschedule] Selected deck keys: " + keys);
 
-    let today = new Date();
+    const today = new Date();
     today.setHours(0, 0, 0, 0);
-    let todayUnix = today.getTime();
+    const todayUnix = today.getTime();
 
     log_debug("[Reschedule] Today unix timestamp: " + todayUnix);
 
-    for (let key of keys) {
+    for (const key of keys) {
         // This algorithm assumes a sorted deck list. We will iterate
         // through each scheduled note and reschedule it, but as soon as we
         // hit a note that matches today, we will stop the process.
         log_debug("[Review] Processing deck: " + key);
-        let deck = deckList[key];
-        let pastDueCount = findPastDueCount(deck, todayUnix);
+        const deck = deckList[key];
+        const pastDueCount = findPastDueCount(deck, todayUnix);
         log_debug("[Review] Deck " + key + " has " + pastDueCount + " past due notes.");
 
-        let validIndices = [];
+        const validIndices = [];
 
         // Helper to check if note passes interval filter
         const passesIntervalFilter = (note: SchedNote): boolean => {
@@ -146,7 +146,7 @@ async function rescheduleNotes(
             // logic be consistent for now
             // Populate validIndices with a count from 0 to pastDueCount - 1
             for (let i = 0; i < pastDueCount; i++) {
-                let note = deck.scheduledNotes[i];
+                const note = deck.scheduledNotes[i];
                 if (note.rebalance && passesIntervalFilter(note)) {
                     validIndices.push(i);
                 }
@@ -154,7 +154,7 @@ async function rescheduleNotes(
         } else {
             log_debug("[Review] Filtering past due for note type: " + noteType);
             for (let i = 0; i < pastDueCount; i++) {
-                let note = deck.scheduledNotes[i];
+                const note = deck.scheduledNotes[i];
                 if (note.noteType == noteType && note.rebalance && passesIntervalFilter(note)) {
                     validIndices.push(i);
                 }
@@ -167,8 +167,8 @@ async function rescheduleNotes(
         let dateDelta = 1;
         let addedPerDay = 0;
 
-        let promises = validIndices.map((i) => {
-            let newDate = rescheduleDate(today, dateDelta, includeWeekends);
+        const promises = validIndices.map((i) => {
+            const newDate = rescheduleDate(today, dateDelta, includeWeekends);
 
             // This saves us needing to update in another way
             deck.dueNotesCount--;
@@ -234,7 +234,7 @@ export class RescheduleBacklogModal extends Modal {
             .setDesc("Select which deck(s) to reschedule.")
             .addDropdown((dropDown) => {
                 dropDown.addOption("all", "All");
-                for (let deck of this.deckKeys) {
+                for (const deck of this.deckKeys) {
                     dropDown.addOption(deck, deck);
                 }
                 dropDown.onChange((value) => {
@@ -319,7 +319,7 @@ export class RescheduleBacklogModal extends Modal {
     }
 
     onClose() {
-        let { contentEl } = this;
+        const { contentEl } = this;
         contentEl.empty();
     }
 }

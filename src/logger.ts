@@ -1,6 +1,6 @@
-let debugEnabled: boolean = false; // Set this based on your plugin's settings
+let debugEnabled = false; // Set this based on your plugin's settings
 
-function log_debug(msg: any): void {
+function log_debug(msg: unknown): void {
     if (debugEnabled) {
         console.log(msg);
     }

@@ -1,7 +1,6 @@
-import { TFile } from "obsidian";
+import type { Moment } from "moment";
 
 import { SRSettings } from "src/settings";
-import { t } from "src/lang/helpers";
 
 export enum ReviewResponse {
     Easy,
@@ -45,9 +44,9 @@ function normalizeDay(input_day: number): number {
     }
 }
 
-function adjustToTargetDate(date: any, targetDay: number): any {
-    var currentDay = date.day();
-    var offset = targetDay - currentDay;
+function adjustToTargetDate(date: Moment, targetDay: number): Moment {
+    const currentDay = date.day();
+    const offset = targetDay - currentDay;
 
     if (offset > 0) {
         date = date.add(offset, "days");
@@ -58,22 +57,22 @@ function adjustToTargetDate(date: any, targetDay: number): any {
     return date;
 }
 
-export function calculateDueDate(interval: number, schedule_weekends = true): any {
+export function calculateDueDate(interval: number, schedule_weekends = true): Moment {
     const now = window.moment(Date.now());
 
-    var dueDate = now.add(Math.floor(interval), "days");
+    let dueDate = now.add(Math.floor(interval), "days");
 
     if (hasFractionalPart(interval)) {
         // Note that target day via interval takes priority over weekend
         // scheduling options
-        var target_day = normalizeDay(Math.round(getFractionalPart(interval) * 10));
+        const target_day = normalizeDay(Math.round(getFractionalPart(interval) * 10));
         dueDate = adjustToTargetDate(dueDate, target_day);
     } else if (!schedule_weekends && (dueDate.day() == 0 || dueDate.day() == 6)) {
         // Generate a random weekday choice (rather than stacking everything
         // on a Monday or Tuesday). Though short intervals WILL land
         // on Monday rather than being pushed super far out.
 
-        var targetWeekday = 1;
+        let targetWeekday = 1;
         if (interval > 7) {
             targetWeekday = Math.floor(Math.random() * 5) + 1;
         }
@@ -92,7 +91,7 @@ export function generatePostponeInterval(
     postpone_base: number,
     postpone_window: number,
 ): number {
-    var postpone_interval =
+    let postpone_interval =
         postpone_base + Math.round(Math.random() * (2 * postpone_window) - postpone_window);
     postpone_interval += getFractionalPart(interval);
     return postpone_interval;
@@ -159,10 +158,10 @@ export function schedule(
         // Easy and hard adjust the periodic interval, but we have to be careful
         // to not adjust the fractional portion for days-of-the-week
         if (response === ReviewResponse.Easy) {
-            var fractional = getFractionalPart(interval);
+            const fractional = getFractionalPart(interval);
             interval = Math.round(Math.floor(interval) * 1.2) + fractional;
         } else if (response === ReviewResponse.Hard) {
-            var fractional = getFractionalPart(interval);
+            const fractional = getFractionalPart(interval);
             interval = Math.round(Math.floor(interval) * 0.5) + fractional;
         }
     } else {
@@ -202,7 +201,7 @@ export function schedule(
             // We DON'T want to incorporate delay before review
             // because we just want the interval to progress normally, rather than
             // increasing because there was a small delay in reviewing.
-            var fractional = getFractionalPart(interval);
+            const fractional = getFractionalPart(interval);
             interval = Math.floor(Math.floor(interval) * (-1 * ease)) + fractional;
         }
     }
