@@ -1,0 +1,368 @@
+// Integration tests: the real plugin against the in-memory Obsidian fake in
+// __mocks__/obsidian.ts.
+
+import moment from "moment";
+// The plugin's own `import "obsidian"` resolves to __mocks__/obsidian.ts; import
+// it the same way so both share one module instance (and `instanceof` works).
+import * as obsidian from "obsidian";
+
+import SRPlugin from "src/main";
+import { NoteTypes } from "src/review-deck";
+import type { RescheduleOptions } from "src/reschedule";
+import type { SRSettings } from "src/settings";
+import type * as FakeObsidian from "./__mocks__/obsidian";
+
+const { App, Notice, INDEX_DELAY_MS } = obsidian as unknown as typeof FakeObsidian;
+type FakeApp = InstanceType<typeof App>;
+
+/** Private plugin members exercised directly by these tests. */
+interface PluginInternals {
+    commands: Record<string, { callback: () => unknown }>;
+    statusBarText: string;
+    saveData(data: unknown): Promise<void>;
+    rescheduleBacklog(options: RescheduleOptions): Promise<void>;
+}
+
+// Wednesday 2024-01-10, midday local time
+const NOW = new Date(2024, 0, 10, 12, 0, 0);
+const TODAY = "2024-01-10";
+
+const realTimers = [
+    "nextTick",
+    "setImmediate",
+    "clearImmediate",
+    "setInterval",
+    "clearInterval",
+    "setTimeout",
+    "clearTimeout",
+    "queueMicrotask",
+] as const;
+
+const plugins: SRPlugin[] = [];
+
+beforeAll(() => {
+    (window as unknown as { moment: typeof moment }).moment = moment;
+});
+
+beforeEach(() => {
+    jest.useFakeTimers({ now: NOW, doNotFake: [...realTimers] });
+    jest.spyOn(Math, "random").mockReturnValue(0); // no jitter
+    Notice.messages = [];
+});
+
+afterEach(() => {
+    for (const plugin of plugins.splice(0)) plugin.onunload();
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+});
+
+/** Let pending async metadata indexing (and the resulting events) settle. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, INDEX_DELAY_MS * 4));
+
+async function start(
+    app: FakeApp,
+    settings: Partial<SRSettings> = {},
+    data: Record<string, unknown> | null = null,
+): Promise<SRPlugin> {
+    const plugin = new SRPlugin(
+        app as never,
+        {
+            id: "obsidian-note-review",
+            dir: ".obsidian/plugins/obsidian-note-review",
+        } as never,
+    );
+    plugins.push(plugin);
+    if (data) await internals(plugin).saveData(data);
+    await plugin.onload();
+    Object.assign(plugin.data.settings, { scheduleWeekends: true, ...settings });
+    await plugin.sync();
+    return plugin;
+}
+
+const internals = (plugin: SRPlugin) => plugin as unknown as PluginInternals;
+const statusBar = (plugin: SRPlugin) => internals(plugin).statusBarText;
+
+async function run(plugin: SRPlugin, id: string): Promise<void> {
+    const command = internals(plugin).commands[id];
+    if (!command) throw new Error(`Unknown command ${id}`);
+    await command.callback();
+}
+
+const scheduled = (due: string, interval = 5, ease = 250) => ({
+    "sr-due": due,
+    "sr-interval": interval,
+    "sr-ease": ease,
+});
+
+describe("reviewing a new note (ported from the e2e suite)", () => {
+    test.each([
+        ["easy", 4, 270, "2024-01-14"],
+        ["good", 3, 250, "2024-01-13"],
+        ["hard", 1, 230, "2024-01-11"],
+    ])("%s", async (response, interval, ease, due) => {
+        const app = new App();
+        app.addNote("note.md", { tags: ["#review"] });
+        const plugin = await start(app);
+
+        await run(plugin, "srs-note-review-open-note");
+        expect(app.workspace.opened).toEqual(["note.md"]);
+
+        await run(plugin, `srs-note-review-${response}`);
+        expect(app.frontmatter("note.md")).toEqual({
+            "sr-interval": interval,
+            "sr-ease": ease,
+            "sr-due": due,
+            reviewed: TODAY,
+        });
+    });
+
+    test("untagged notes are refused", async () => {
+        const app = new App();
+        app.addNote("note.md");
+        const plugin = await start(app);
+        app.workspace.activeFile = app.addNote("other.md");
+
+        await run(plugin, "srs-note-review-good");
+        expect(app.frontmatter("other.md")).toEqual({});
+        expect(Notice.messages).toContain(
+            "Please tag the note appropriately for reviewing (in settings).",
+        );
+    });
+
+    test("a reviewed new note leaves the new queue instead of reopening", async () => {
+        const app = new App();
+        app.addNote("note.md", { tags: ["#review"] });
+        const plugin = await start(app);
+
+        await run(plugin, "srs-note-review-open-note");
+        await run(plugin, "srs-note-review-good");
+        await run(plugin, "srs-note-review-open-note");
+
+        expect(app.workspace.opened).toEqual(["note.md"]);
+        expect(Notice.messages).toContain("You're all caught up now :D.");
+    });
+});
+
+describe("review navigation", () => {
+    function threeDue(app: FakeApp) {
+        app.addNote("a.md", { tags: ["#review"], frontmatter: scheduled("2024-01-07") });
+        app.addNote("b.md", { tags: ["#review"], frontmatter: scheduled("2024-01-08") });
+        app.addNote("c.md", { tags: ["#review"], frontmatter: scheduled("2024-01-09") });
+    }
+
+    test("auto-advance visits due notes in order without skipping", async () => {
+        const app = new App();
+        threeDue(app);
+        const plugin = await start(app, { autoNextNote: true });
+
+        await run(plugin, "srs-note-review-open-note");
+        await run(plugin, "srs-note-review-good");
+        await run(plugin, "srs-note-review-good");
+
+        expect(app.workspace.opened).toEqual(["a.md", "b.md", "c.md"]);
+    });
+
+    test("skip moves through the deck and wraps around", async () => {
+        const app = new App();
+        threeDue(app);
+        const plugin = await start(app);
+
+        await run(plugin, "srs-note-review-open-note");
+        await run(plugin, "srs-note-review-skip");
+        await run(plugin, "srs-note-review-skip");
+        await run(plugin, "srs-note-review-skip");
+
+        expect(app.workspace.opened).toEqual(["a.md", "b.md", "c.md", "a.md"]);
+    });
+
+    test("status bar counts a note with two review tags once", async () => {
+        const app = new App();
+        app.addNote("both.md", {
+            tags: ["#review", "#other"],
+            frontmatter: scheduled("2024-01-01"),
+        });
+        app.addNote("future.md", { tags: ["#review"], frontmatter: scheduled("2024-02-01") });
+        const plugin = await start(app, { tagsToReview: ["#review", "#other"] });
+        await plugin.sync();
+
+        expect(Object.keys(plugin.reviewDecks).sort()).toEqual(["#other", "#review"]);
+        expect(statusBar(plugin)).toBe("All: 1 due");
+    });
+
+    test("temporary review decks don't leak into the tag decks", async () => {
+        const app = new App();
+        app.addNote("old.md", { tags: ["#review"], frontmatter: scheduled("2024-01-01", 200) });
+        app.addNote("young.md", { tags: ["#review"], frontmatter: scheduled("2024-01-01", 3) });
+        const plugin = await start(app);
+
+        await run(plugin, "srs-note-review-high-interval");
+
+        expect(app.workspace.opened).toEqual(["old.md"]);
+        expect(Object.keys(plugin.reviewDecks)).toEqual(["#review"]);
+        expect(statusBar(plugin)).toBe("High interval (180+ days): 1 due");
+    });
+});
+
+describe("auto-review on edit", () => {
+    test("editing a never-reviewed note gives it its first review", async () => {
+        const app = new App();
+        const file = app.addNote("note.md", { tags: ["#review"] });
+        await start(app, { autoMarkReviewedStandard: true });
+        app.workspace.activeFile = file;
+
+        app.edit("note.md");
+        await settle();
+
+        expect(app.frontmatter("note.md")).toMatchObject({ "sr-interval": 3, reviewed: TODAY });
+    });
+
+    test("only the active note is auto-reviewed", async () => {
+        const app = new App();
+        app.addNote("note.md", { tags: ["#review"] });
+        await start(app, { autoMarkReviewedStandard: true });
+
+        app.edit("note.md");
+        await settle();
+
+        expect(app.frontmatter("note.md")).toEqual({});
+    });
+
+    test("postponing blocks auto-review for the rest of the day", async () => {
+        const app = new App();
+        const file = app.addNote("note.md", {
+            tags: ["#review"],
+            frontmatter: scheduled(TODAY),
+        });
+        const plugin = await start(app, { autoMarkReviewedStandard: true });
+        app.workspace.activeFile = file;
+
+        await run(plugin, "srs-note-review-postpone");
+        await settle();
+        // Random 0 -> 10 + round(-5) = 5 days
+        expect(app.frontmatter("note.md")["sr-due"]).toBe("2024-01-15");
+        expect(plugin.data.postponedOn).toEqual({ "note.md": TODAY });
+
+        // Editing later the same day leaves the postponement alone
+        app.edit("note.md");
+        await settle();
+        expect(app.frontmatter("note.md")).toEqual(scheduled("2024-01-15"));
+
+        // The next day, an edit counts as a review again
+        jest.setSystemTime(new Date(2024, 0, 11, 9, 0, 0));
+        app.edit("note.md");
+        await settle();
+        expect(app.frontmatter("note.md")["reviewed"]).toBe("2024-01-11");
+        expect(plugin.data.postponedOn).toEqual({});
+    });
+
+    test("only today's postponements are kept when the plugin loads", async () => {
+        const app = new App();
+        const plugin = await start(app, {}, { postponedOn: { a: TODAY, b: "2024-01-09" } });
+        expect(plugin.data.postponedOn).toEqual({ a: TODAY });
+    });
+});
+
+describe("keeping decks in sync with the vault", () => {
+    test("adding and removing a review tag updates decks immediately", async () => {
+        const app = new App();
+        app.addNote("note.md");
+        const plugin = await start(app);
+        expect(plugin.reviewDecks).toEqual({});
+
+        app.edit("note.md", { tags: ["#review"] });
+        await settle();
+        expect(plugin.reviewDecks["#review"].newNotes.map((f) => f.path)).toEqual(["note.md"]);
+
+        app.edit("note.md", { tags: [] });
+        await settle();
+        expect(plugin.reviewDecks).toEqual({});
+    });
+
+    test("rename and delete", async () => {
+        const app = new App();
+        app.addNote("old.md", { tags: ["#review"], frontmatter: scheduled("2024-01-01") });
+        app.addNote("keep.md", { tags: ["#review"], frontmatter: scheduled("2024-01-01") });
+        const plugin = await start(app);
+
+        app.rename("old.md", "new.md");
+        const paths = () =>
+            plugin.reviewDecks["#review"].scheduledNotes.map((sn) => sn.note.path).sort();
+        expect(paths()).toEqual(["keep.md", "new.md"]);
+
+        app.delete("new.md");
+        expect(paths()).toEqual(["keep.md"]);
+        expect(statusBar(plugin)).toBe("All: 1 due");
+    });
+
+    test("changes made while Obsidian was closed are picked up from the cache", async () => {
+        const app = new App();
+        app.addNote("note.md", { tags: ["#review"], frontmatter: scheduled("2024-01-01") });
+        const first = await start(app);
+        first.onunload(); // flushes cache.json
+        expect(statusBar(first)).toBe("All: 1 due");
+
+        app.editOffline("note.md", { frontmatter: { "sr-due": "2024-03-01" } });
+        app.addNote("added.md", { tags: ["#review"] });
+
+        const second = await start(app);
+        const deck = second.reviewDecks["#review"];
+        expect(deck.dueCount()).toBe(0);
+        expect(deck.newNotes.map((f) => f.path)).toEqual(["added.md"]);
+    });
+
+    test("ignored folders respect path boundaries", async () => {
+        const app = new App();
+        app.addNote("Archive/x.md", { tags: ["#review"] });
+        app.addNote("Archive 2/y.md", { tags: ["#review"] });
+        const plugin = await start(app, { noteFoldersToIgnore: ["Archive"] });
+        await plugin.sync();
+
+        expect(plugin.reviewDecks["#review"].newNotes.map((f) => f.path)).toEqual([
+            "Archive 2/y.md",
+        ]);
+    });
+
+    test("changing the review tags rebuilds the decks", async () => {
+        const app = new App();
+        app.addNote("a.md", { tags: ["#review"] });
+        app.addNote("b.md", { tags: ["#other"] });
+        const plugin = await start(app);
+        expect(Object.keys(plugin.reviewDecks)).toEqual(["#review"]);
+
+        plugin.data.settings.tagsToReview = ["#other"];
+        await plugin.sync();
+        expect(Object.keys(plugin.reviewDecks)).toEqual(["#other"]);
+    });
+});
+
+describe("reschedule backlog", () => {
+    test("each past-due note is rescheduled once, spread over the window", async () => {
+        const app = new App();
+        app.addNote("shared.md", {
+            tags: ["#review", "#other"],
+            frontmatter: scheduled("2024-01-01"),
+        });
+        app.addNote("a.md", { tags: ["#review"], frontmatter: scheduled("2024-01-02") });
+        app.addNote("b.md", { tags: ["#other"], frontmatter: scheduled("2024-01-03") });
+        app.addNote("today.md", { tags: ["#review"], frontmatter: scheduled(TODAY) });
+        const plugin = await start(app, { tagsToReview: ["#review", "#other"] });
+        await plugin.sync();
+
+        const writes = jest.spyOn(app.fileManager, "processFrontMatter");
+        await internals(plugin).rescheduleBacklog({
+            deck: "all",
+            noteType: NoteTypes.ALL,
+            days: 2,
+            includeWeekends: true,
+            minInterval: null,
+            maxInterval: null,
+        });
+
+        expect(writes).toHaveBeenCalledTimes(3);
+        for (const path of ["shared.md", "a.md", "b.md"]) {
+            expect(["2024-01-11", "2024-01-12"]).toContain(app.frontmatter(path)["sr-due"]);
+        }
+        expect(app.frontmatter("today.md")["sr-due"]).toBe(TODAY);
+        expect(statusBar(plugin)).toBe("All: 1 due");
+    });
+});
