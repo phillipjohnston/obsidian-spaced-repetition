@@ -87,7 +87,11 @@ export function calculateDueDate(interval: number, schedule_weekends = true): an
 // Postpone base is the starting number for the postponement random date generation
 // Postpone_window represents variation around the postpone date.
 //  e.g., a window of 5 means a random option of [-5, 5] days offset from the base.
-export function generatePostponeInterval(interval: number, postpone_base: number, postpone_window: number): number {
+export function generatePostponeInterval(
+    interval: number,
+    postpone_base: number,
+    postpone_window: number,
+): number {
     var postpone_interval =
         postpone_base + Math.round(Math.random() * (2 * postpone_window) - postpone_window);
     postpone_interval += getFractionalPart(interval);
@@ -207,4 +211,3 @@ export function schedule(
 
     return { interval, ease };
 }
-

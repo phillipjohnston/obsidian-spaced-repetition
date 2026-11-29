@@ -274,7 +274,9 @@ export class RescheduleBacklogModal extends Modal {
 
         new Setting(contentEl)
             .setName("Minimum interval (days)")
-            .setDesc("Only reschedule notes with interval >= this value. Leave empty for no minimum.")
+            .setDesc(
+                "Only reschedule notes with interval >= this value. Leave empty for no minimum.",
+            )
             .addText((text) =>
                 text.setPlaceholder("No minimum").onChange((value) => {
                     const numValue = parseInt(value);
@@ -284,7 +286,9 @@ export class RescheduleBacklogModal extends Modal {
 
         new Setting(contentEl)
             .setName("Maximum interval (days)")
-            .setDesc("Only reschedule notes with interval <= this value. Leave empty for no maximum.")
+            .setDesc(
+                "Only reschedule notes with interval <= this value. Leave empty for no maximum.",
+            )
             .addText((text) =>
                 text.setPlaceholder("No maximum").onChange((value) => {
                     const numValue = parseInt(value);

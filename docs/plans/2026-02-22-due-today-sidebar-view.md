@@ -13,6 +13,7 @@
 ### Task 1: Add locale strings
 
 **Files:**
+
 - Modify: `src/lang/locale/en.ts`
 
 **Context:**
@@ -49,16 +50,18 @@ git commit -m "feat(due-today): add locale strings for Due Today view"
 ### Task 2: Create the DueTodayView
 
 **Files:**
+
 - Create: `src/due-today-view.ts`
 
 **Context:**
+
 - The existing `ReviewQueueListView` (`src/sidebar.ts`) is the reference implementation. Study its `redraw()`, `createRightPaneFolder()`, and `createRightPaneFile()` methods — copy that exact DOM structure (Obsidian CSS classes).
 - `ReviewDeck` fields relevant here:
-  - `deck.deckName: string` — display name
-  - `deck.newNotes: TFile[]` — unscheduled notes (no due date)
-  - `deck.scheduledNotes: SchedNote[]` — sorted by `dueUnix` ascending
-  - `deck.dueNotesCount: number` — count of notes where `dueUnix <= now`
-  - `deck.activeFolders: Set<string>` — tracks which sub-folders are expanded (used for collapse state persistence)
+    - `deck.deckName: string` — display name
+    - `deck.newNotes: TFile[]` — unscheduled notes (no due date)
+    - `deck.scheduledNotes: SchedNote[]` — sorted by `dueUnix` ascending
+    - `deck.dueNotesCount: number` — count of notes where `dueUnix <= now`
+    - `deck.activeFolders: Set<string>` — tracks which sub-folders are expanded (used for collapse state persistence)
 - A note is **overdue** when `dueUnix < startOfToday`.
 - A note is **due today** when `startOfToday <= dueUnix <= endOfToday`.
 - `endOfToday` = `moment().endOf('day').valueOf()` (use `window.moment`).
@@ -168,13 +171,7 @@ export class DueTodayView extends ItemView {
                         this.expandFolder(newFolderEl);
                         this.expandFolderInParent(deckFolderEl);
                     }
-                    this.createFile(
-                        newFolderEl,
-                        file,
-                        fileIsOpen,
-                        newFolderCollapsed,
-                        deck,
-                    );
+                    this.createFile(newFolderEl, file, fileIsOpen, newFolderCollapsed, deck);
                 }
             }
 
@@ -186,7 +183,10 @@ export class DueTodayView extends ItemView {
                     this.expandFolderInParent(deckFolderEl);
                 }
                 this.createFile(
-                    { getElementsByClassName: (cls: string) => deckFolderEl.getElementsByClassName(cls) } as HTMLElement,
+                    {
+                        getElementsByClassName: (cls: string) =>
+                            deckFolderEl.getElementsByClassName(cls),
+                    } as HTMLElement,
                     sNote.note,
                     fileIsOpen,
                     deckCollapsed,
@@ -333,6 +333,7 @@ git commit -m "feat(due-today): add DueTodayView skeleton"
 ### Task 3: Fix the due-notes rendering in DueTodayView
 
 **Files:**
+
 - Modify: `src/due-today-view.ts`
 
 **Context:**
@@ -343,12 +344,15 @@ Replace the existing `createFile` signature and its call sites:
 **Step 1: Update `createFile` to take the children container directly**
 
 Change the signature from:
+
 ```typescript
 private createFile(
     parentEl: HTMLElement,
     ...
 ```
+
 to:
+
 ```typescript
 private createFile(
     folderChildrenEl: HTMLElement,
@@ -356,12 +360,15 @@ private createFile(
 ```
 
 And change the first line of the method body from:
+
 ```typescript
 const navFileEl: HTMLElement = parentEl
     .getElementsByClassName("nav-folder-children")[0]
     .createDiv("nav-file");
 ```
+
 to:
+
 ```typescript
 const navFileEl: HTMLElement = folderChildrenEl.createDiv("nav-file");
 ```
@@ -369,13 +376,16 @@ const navFileEl: HTMLElement = folderChildrenEl.createDiv("nav-file");
 **Step 2: Fix call sites in `redraw()`**
 
 For the new-notes sub-folder call site, change:
+
 ```typescript
 this.createFile(
     newFolderEl,
     file,
     ...
 ```
+
 to:
+
 ```typescript
 this.createFile(
     newFolderEl.getElementsByClassName("nav-folder-children")[0] as HTMLElement,
@@ -384,14 +394,9 @@ this.createFile(
 ```
 
 For the due/overdue notes call site, remove the awkward cast entirely and pass `deckFolderEl` directly (it's already the `nav-folder-children` element):
+
 ```typescript
-this.createFile(
-    deckFolderEl,
-    sNote.note,
-    fileIsOpen,
-    deckCollapsed,
-    deck,
-);
+this.createFile(deckFolderEl, sNote.note, fileIsOpen, deckCollapsed, deck);
 ```
 
 **Step 3: Verify TypeScript compiles**
@@ -411,9 +416,11 @@ git commit -m "fix(due-today): clean up createFile to accept folder-children ele
 ### Task 4: Register the view and add a command in main.ts
 
 **Files:**
+
 - Modify: `src/main.ts`
 
 **Context:**
+
 - `initView()` is called from `onload()` via `this.app.workspace.onLayoutReady(...)`.
 - `onunload()` detaches all leaves of the registered view type.
 - After `sync()` completes, if the existing review pane is enabled, `this.reviewQueueView.redraw()` is called — we need to also call `this.dueTodayView.redraw()` if it exists.
@@ -422,6 +429,7 @@ git commit -m "fix(due-today): clean up createFile to accept folder-children ele
 **Step 1: Add the import**
 
 At the top of `src/main.ts`, alongside the existing sidebar import:
+
 ```typescript
 import { DueTodayView, DUE_TODAY_VIEW_TYPE } from "src/due-today-view";
 ```
@@ -429,6 +437,7 @@ import { DueTodayView, DUE_TODAY_VIEW_TYPE } from "src/due-today-view";
 **Step 2: Add a private field on the plugin class**
 
 In the `SRPlugin` class body, near `private reviewQueueView: ReviewQueueListView;`:
+
 ```typescript
 private dueTodayView: DueTodayView;
 ```
@@ -436,6 +445,7 @@ private dueTodayView: DueTodayView;
 **Step 3: Add a command to open the view**
 
 In `onload()`, after the existing `addCommand` blocks and before `addSettingTab`, add:
+
 ```typescript
 this.addCommand({
     id: "srs-open-due-today-view",
@@ -449,6 +459,7 @@ this.addCommand({
 **Step 4: Register and open the view in `initView()`**
 
 After the existing `this.registerView(REVIEW_QUEUE_VIEW_TYPE, ...)` block, add:
+
 ```typescript
 this.registerView(
     DUE_TODAY_VIEW_TYPE,
@@ -459,6 +470,7 @@ this.registerView(
 **Step 5: Add `openDueTodayView()` helper method**
 
 Add this private method to `SRPlugin`, near `initView()`:
+
 ```typescript
 private openDueTodayView(): void {
     if (this.app.workspace.getLeavesOfType(DUE_TODAY_VIEW_TYPE).length === 0) {
@@ -477,6 +489,7 @@ private openDueTodayView(): void {
 **Step 6: Redraw the Due Today view after sync**
 
 In the `sync()` method, find the block:
+
 ```typescript
 if (this.data.settings.enableNoteReviewPaneOnStartup) {
     this.reviewQueueView.redraw();
@@ -484,6 +497,7 @@ if (this.data.settings.enableNoteReviewPaneOnStartup) {
 ```
 
 Add after it:
+
 ```typescript
 const dueTodayLeaves = this.app.workspace.getLeavesOfType(DUE_TODAY_VIEW_TYPE);
 if (dueTodayLeaves.length > 0 && this.dueTodayView) {
@@ -494,6 +508,7 @@ if (dueTodayLeaves.length > 0 && this.dueTodayView) {
 **Step 7: Detach in `onunload()`**
 
 In `onunload()`, after the existing detach line, add:
+
 ```typescript
 this.app.workspace.getLeavesOfType(DUE_TODAY_VIEW_TYPE).forEach((leaf) => leaf.detach());
 ```
@@ -555,8 +570,8 @@ git commit -m "build: compile Due Today view"
 
 ### File map
 
-| File | Change |
-|------|--------|
-| `src/due-today-view.ts` | **Create** — new `ItemView` subclass |
-| `src/lang/locale/en.ts` | **Modify** — add 5 locale strings |
-| `src/main.ts` | **Modify** — import, field, command, register, redraw, detach |
+| File                    | Change                                                        |
+| ----------------------- | ------------------------------------------------------------- |
+| `src/due-today-view.ts` | **Create** — new `ItemView` subclass                          |
+| `src/lang/locale/en.ts` | **Modify** — add 5 locale strings                             |
+| `src/main.ts`           | **Modify** — import, field, command, register, redraw, detach |

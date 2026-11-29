@@ -2,7 +2,7 @@ test("Test translation without interpolation in English", () => {
     jest.isolateModules(() => {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const { t } = require("src/lang/helpers");
-        expect(t("NEW")).toEqual("New");
+        expect(t("DUE_TODAY_NEW")).toEqual("New");
     });
 });
 

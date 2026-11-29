@@ -412,7 +412,9 @@ export class SRSettingTab extends PluginSettingTab {
             .setDesc(t("AUTO_MARK_REVIEWED_DUE_DATE_THRESHOLD_DESC"))
             .addText((text) =>
                 text
-                    .setValue(this.plugin.data.settings.autoMarkReviewedDueDateThresholdDays.toString())
+                    .setValue(
+                        this.plugin.data.settings.autoMarkReviewedDueDateThresholdDays.toString(),
+                    )
                     .onChange((value) => {
                         applySettingsUpdate(async () => {
                             const numValue: number = Number.parseInt(value);
@@ -425,7 +427,8 @@ export class SRSettingTab extends PluginSettingTab {
                                     return;
                                 }
 
-                                this.plugin.data.settings.autoMarkReviewedDueDateThresholdDays = numValue;
+                                this.plugin.data.settings.autoMarkReviewedDueDateThresholdDays =
+                                    numValue;
                                 await this.plugin.savePluginData();
                             } else {
                                 new Notice(t("VALID_NUMBER_WARNING"));
@@ -656,14 +659,17 @@ export class SRSettingTab extends PluginSettingTab {
                             const numValue: number = Number.parseInt(value);
                             if (!isNaN(numValue)) {
                                 if (numValue < 1) {
-                                    new Notice(t("GEOMETRIC_NOTE_FIRST_REVIEW_INTERVAL_MIN_WARNING"));
+                                    new Notice(
+                                        t("GEOMETRIC_NOTE_FIRST_REVIEW_INTERVAL_MIN_WARNING"),
+                                    );
                                     text.setValue(
                                         this.plugin.data.settings.geometricNoteFirstReviewInterval.toString(),
                                     );
                                     return;
                                 }
 
-                                this.plugin.data.settings.geometricNoteFirstReviewInterval = numValue;
+                                this.plugin.data.settings.geometricNoteFirstReviewInterval =
+                                    numValue;
                                 await this.plugin.savePluginData();
                             } else {
                                 new Notice(t("VALID_NUMBER_WARNING"));

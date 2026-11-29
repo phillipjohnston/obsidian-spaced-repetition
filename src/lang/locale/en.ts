@@ -87,21 +87,28 @@ export default {
     DUE_TODAY_EMPTY: "Nothing due today",
     DUE_TODAY_COUNT: "${count} due",
     DUE_TODAY_SHOW_NEW_NOTES: "Show new notes in Due Today pane",
-    DUE_TODAY_SHOW_NEW_NOTES_DESC: "When enabled, unscheduled (new) notes are shown in the Due Today pane alongside scheduled notes.",
+    DUE_TODAY_SHOW_NEW_NOTES_DESC:
+        "When enabled, unscheduled (new) notes are shown in the Due Today pane alongside scheduled notes.",
     AUTO_MARK_REVIEWED_HEADER: "Auto-Mark Reviewed",
     AUTO_MARK_REVIEWED_STANDARD: "Auto-mark Standard notes as reviewed",
-    AUTO_MARK_REVIEWED_STANDARD_DESC: "Sets 'reviewed' frontmatter to today's date after reviewing a Standard note (positive ease), when the new interval is within the threshold.",
+    AUTO_MARK_REVIEWED_STANDARD_DESC:
+        "Sets 'reviewed' frontmatter to today's date after reviewing a Standard note (positive ease), when the new interval is within the threshold.",
     AUTO_MARK_REVIEWED_PERIODIC: "Auto-mark Periodic notes as reviewed",
-    AUTO_MARK_REVIEWED_PERIODIC_DESC: "Sets 'reviewed' frontmatter to today's date after reviewing a Periodic note (zero ease), when the new interval is within the threshold.",
+    AUTO_MARK_REVIEWED_PERIODIC_DESC:
+        "Sets 'reviewed' frontmatter to today's date after reviewing a Periodic note (zero ease), when the new interval is within the threshold.",
     AUTO_MARK_REVIEWED_GEOMETRIC: "Auto-mark Geometric notes as reviewed",
-    AUTO_MARK_REVIEWED_GEOMETRIC_DESC: "Sets 'reviewed' frontmatter to today's date after reviewing a Geometric note (negative ease), when the new interval is within the threshold.",
+    AUTO_MARK_REVIEWED_GEOMETRIC_DESC:
+        "Sets 'reviewed' frontmatter to today's date after reviewing a Geometric note (negative ease), when the new interval is within the threshold.",
     AUTO_MARK_REVIEWED_THRESHOLD: "Interval threshold (days)",
-    AUTO_MARK_REVIEWED_THRESHOLD_DESC: "Maximum new interval in days for a note to be auto-marked as reviewed. Notes scheduled further than this will not be marked. Default: 30.",
+    AUTO_MARK_REVIEWED_THRESHOLD_DESC:
+        "Maximum new interval in days for a note to be auto-marked as reviewed. Notes scheduled further than this will not be marked. Default: 30.",
     AUTO_MARK_REVIEWED_THRESHOLD_MIN_WARNING: "The threshold must be at least 1 day.",
     AUTO_MARK_REVIEWED_DUE_DATE_THRESHOLD: "Due date threshold (days)",
-    AUTO_MARK_REVIEWED_DUE_DATE_THRESHOLD_DESC: "Maximum number of days until the next due date for a note to be auto-marked as reviewed. Notes due further than this will not be marked. Default: 30.",
+    AUTO_MARK_REVIEWED_DUE_DATE_THRESHOLD_DESC:
+        "Maximum number of days until the next due date for a note to be auto-marked as reviewed. Notes due further than this will not be marked. Default: 30.",
     DEFAULT_NOTE_TYPE: "Default review type for new notes",
-    DEFAULT_NOTE_TYPE_DESC: "The scheduling algorithm applied to new notes that have no sr-type frontmatter. Notes with an explicit sr-type always use that type.",
+    DEFAULT_NOTE_TYPE_DESC:
+        "The scheduling algorithm applied to new notes that have no sr-type frontmatter. Notes with an explicit sr-type always use that type.",
     DEFAULT_NOTE_TYPE_STANDARD: "Standard (SR)",
     DEFAULT_NOTE_TYPE_GEOMETRIC: "Geometric",
     DEFAULT_NOTE_TYPE_PERIODIC: "Periodic",

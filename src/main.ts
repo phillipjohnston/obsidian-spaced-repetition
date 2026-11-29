@@ -39,7 +39,6 @@ const DEFAULT_DATA: PluginData = {
     historyDeck: null,
 };
 
-
 export default class SRPlugin extends Plugin {
     private statusBar: HTMLElement;
     private dueTodayView: DueTodayView;
@@ -521,7 +520,11 @@ export default class SRPlugin extends Plugin {
         this.cache.noteCount = Object.keys(this.cache.notes).length;
     }
 
-    async saveReviewResponse(note: TFile, response: ReviewResponse, autoAdvance = true): Promise<void> {
+    async saveReviewResponse(
+        note: TFile,
+        response: ReviewResponse,
+        autoAdvance = true,
+    ): Promise<void> {
         const fileCachedData = this.app.metadataCache.getFileCache(note) || {};
         const frontmatter: FrontMatterCache | Record<string, unknown> =
             fileCachedData.frontmatter || {};
@@ -1029,7 +1032,6 @@ export default class SRPlugin extends Plugin {
         await this.reviewNextNote(tempDeckKey);
     }
 
-
     private async reviewMostOverdueNotes(): Promise<void> {
         const threshold = this.data.settings.mostOverdueThreshold;
         const now = window.moment(Date.now());
@@ -1327,7 +1329,9 @@ export default class SRPlugin extends Plugin {
             // Resolve the type the note will be scheduled as (mirrors saveReviewResponse)
             const srType = frontmatter["sr-type"];
             const newType =
-                srType === "geometric" || srType === "periodic" ? srType : this.data.settings.defaultNoteType;
+                srType === "geometric" || srType === "periodic"
+                    ? srType
+                    : this.data.settings.defaultNoteType;
             const newTypeEnabled =
                 newType === "geometric"
                     ? this.data.settings.autoMarkReviewedGeometric
@@ -1339,7 +1343,9 @@ export default class SRPlugin extends Plugin {
             }
 
             // Interval/due thresholds don't apply: a new note is always due.
-            log_debug(`[AutoMarkReviewed] Triggering first review on edit for new note ${file.path}`);
+            log_debug(
+                `[AutoMarkReviewed] Triggering first review on edit for new note ${file.path}`,
+            );
             await this.saveReviewResponse(file, ReviewResponse.Good, false);
             return;
         }
@@ -1364,13 +1370,19 @@ export default class SRPlugin extends Plugin {
         }
 
         // Due date threshold
-        const due = window.moment(frontmatter["sr-due"] as string, ["YYYY-MM-DD", "DD-MM-YYYY", "ddd MMM DD YYYY"]);
+        const due = window.moment(frontmatter["sr-due"] as string, [
+            "YYYY-MM-DD",
+            "DD-MM-YYYY",
+            "ddd MMM DD YYYY",
+        ]);
         const daysUntilDue = due.diff(window.moment().startOf("day"), "days");
         if (daysUntilDue > this.data.settings.autoMarkReviewedDueDateThresholdDays) {
             return;
         }
 
-        log_debug(`[AutoMarkReviewed] Triggering Good review on edit for ${file.path} (interval=${interval}, daysUntilDue=${daysUntilDue})`);
+        log_debug(
+            `[AutoMarkReviewed] Triggering Good review on edit for ${file.path} (interval=${interval}, daysUntilDue=${daysUntilDue})`,
+        );
         await this.saveReviewResponse(file, ReviewResponse.Good, false);
     }
 
