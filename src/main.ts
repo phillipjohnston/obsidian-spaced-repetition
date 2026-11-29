@@ -42,17 +42,18 @@ import type { Moment } from "moment";
 interface PluginData {
     settings: SRSettings;
     historyDeck: string | null;
+    /** Note path -> date (YYYY-MM-DD) it was last postponed; blocks auto-review that day. */
+    postponedOn: Record<string, string>;
 }
-
-const DEFAULT_DATA: PluginData = {
-    settings: DEFAULT_SETTINGS,
-    historyDeck: null,
-};
 
 const DAY_MS = 24 * 3600 * 1000;
 
 /** How long a write made by the plugin itself suppresses auto-review for that note. */
 const SELF_WRITE_WINDOW_MS = 5000;
+
+function today(): string {
+    return window.moment().format("YYYY-MM-DD");
+}
 
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -573,6 +574,11 @@ export default class SRPlugin extends Plugin {
             delete this.cache.notes[oldPath];
             this.updateNoteInDecks(oldPath, null);
         }
+        if (oldPath in this.data.postponedOn) {
+            this.data.postponedOn[file.path] = this.data.postponedOn[oldPath];
+            delete this.data.postponedOn[oldPath];
+            void this.savePluginData();
+        }
         this.refreshNote(file);
         this.refreshUI();
         this.saveCache();
@@ -707,7 +713,7 @@ export default class SRPlugin extends Plugin {
             response === ReviewResponse.PostponeLong ||
             response === ReviewResponse.DoubleInterval
         );
-        const todayString = window.moment().format("YYYY-MM-DD");
+        const todayString = today();
 
         this.markSelfWrite(note.path);
         await this.app.fileManager.processFrontMatter(note, (fm) => {
@@ -718,6 +724,17 @@ export default class SRPlugin extends Plugin {
                 fm["reviewed"] = todayString;
             }
         });
+
+        // A postponement blocks auto-review for the rest of the day; a real
+        // review clears it.
+        const wasPostponed = note.path in this.data.postponedOn;
+        if (!marksReviewed) {
+            this.data.postponedOn[note.path] = todayString;
+            await this.savePluginData();
+        } else if (wasPostponed) {
+            delete this.data.postponedOn[note.path];
+            await this.savePluginData();
+        }
 
         // Update cache and decks right away (the metadata event arrives later)
         if (this.cache) {
@@ -971,7 +988,10 @@ export default class SRPlugin extends Plugin {
             fileCachedData.frontmatter ?? {};
 
         // Once-per-day debounce
-        if (frontmatter["reviewed"] === window.moment().format("YYYY-MM-DD")) return;
+        if (frontmatter["reviewed"] === today()) return;
+
+        // Postponed (or interval-doubled) today: leave it alone until tomorrow
+        if (this.data.postponedOn[file.path] === today()) return;
 
         // Per-note opt-out
         if (frontmatter["sr-no-auto-review"] === true) return;
@@ -1019,8 +1039,16 @@ export default class SRPlugin extends Plugin {
     // Plugin data & views
 
     async loadPluginData(): Promise<void> {
-        this.data = Object.assign({}, DEFAULT_DATA, await this.loadData());
-        this.data.settings = Object.assign({}, DEFAULT_SETTINGS, this.data.settings);
+        const loaded = ((await this.loadData()) ?? {}) as Partial<PluginData>;
+        const todayString = today();
+        this.data = {
+            settings: { ...DEFAULT_SETTINGS, ...loaded.settings },
+            historyDeck: loaded.historyDeck ?? null,
+            // Only today's postponements matter; drop the rest
+            postponedOn: Object.fromEntries(
+                Object.entries(loaded.postponedOn ?? {}).filter(([, day]) => day === todayString),
+            ),
+        };
     }
 
     async savePluginData(): Promise<void> {
