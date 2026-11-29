@@ -1295,15 +1295,6 @@ export default class SRPlugin extends Plugin {
         const frontmatter: FrontMatterCache | Record<string, unknown> =
             fileCachedData.frontmatter || {};
 
-        // Must have SR scheduling data
-        if (
-            !Object.prototype.hasOwnProperty.call(frontmatter, "sr-due") ||
-            !Object.prototype.hasOwnProperty.call(frontmatter, "sr-interval") ||
-            !Object.prototype.hasOwnProperty.call(frontmatter, "sr-ease")
-        ) {
-            return;
-        }
-
         // Once-per-day debounce: if already reviewed today, skip
         const todayString = window.moment().format("YYYY-MM-DD");
         if (frontmatter["reviewed"] === todayString) {
@@ -1312,6 +1303,44 @@ export default class SRPlugin extends Plugin {
 
         // Per-note opt-out
         if (frontmatter["sr-no-auto-review"] === true) {
+            return;
+        }
+
+        const hasScheduling =
+            Object.prototype.hasOwnProperty.call(frontmatter, "sr-due") &&
+            Object.prototype.hasOwnProperty.call(frontmatter, "sr-interval") &&
+            Object.prototype.hasOwnProperty.call(frontmatter, "sr-ease");
+
+        if (!hasScheduling) {
+            // Never-reviewed note: only auto-review if it carries a review tag
+            // (otherwise saveReviewResponse would nag with "please tag" notices).
+            const tags = getAllTags(fileCachedData) || [];
+            const isTagged = tags.some((tag) =>
+                this.data.settings.tagsToReview.some(
+                    (tagToReview) => tag === tagToReview || tag.startsWith(tagToReview + "/"),
+                ),
+            );
+            if (!isTagged) {
+                return;
+            }
+
+            // Resolve the type the note will be scheduled as (mirrors saveReviewResponse)
+            const srType = frontmatter["sr-type"];
+            const newType =
+                srType === "geometric" || srType === "periodic" ? srType : this.data.settings.defaultNoteType;
+            const newTypeEnabled =
+                newType === "geometric"
+                    ? this.data.settings.autoMarkReviewedGeometric
+                    : newType === "periodic"
+                      ? this.data.settings.autoMarkReviewedPeriodic
+                      : this.data.settings.autoMarkReviewedStandard;
+            if (!newTypeEnabled) {
+                return;
+            }
+
+            // Interval/due thresholds don't apply: a new note is always due.
+            log_debug(`[AutoMarkReviewed] Triggering first review on edit for new note ${file.path}`);
+            await this.saveReviewResponse(file, ReviewResponse.Good, false);
             return;
         }
 
