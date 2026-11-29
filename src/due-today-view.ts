@@ -17,8 +17,9 @@ export class DueTodayView extends ItemView {
         this.registerEvent(this.app.vault.on("rename", () => this.redraw()));
     }
 
-    public async onOpen(): Promise<void> {
+    public onOpen(): Promise<void> {
         this.redraw();
+        return Promise.resolve();
     }
 
     public getViewType(): string {
@@ -102,7 +103,7 @@ export class DueTodayView extends ItemView {
                 )[0] as HTMLElement;
 
                 for (const file of deck.newNotes) {
-                    const fileIsOpen = activeFile && file.path === activeFile.path;
+                    const fileIsOpen = activeFile !== null && file.path === activeFile.path;
                     if (fileIsOpen) {
                         deck.activeFolders.add(deckFolderKey);
                         deck.activeFolders.add(newFolderKey);
@@ -115,7 +116,7 @@ export class DueTodayView extends ItemView {
 
             // Due / overdue notes — flat list directly in deck folder
             for (const sNote of dueNotes) {
-                const fileIsOpen = activeFile && sNote.note.path === activeFile.path;
+                const fileIsOpen = activeFile !== null && sNote.note.path === activeFile.path;
                 if (fileIsOpen) {
                     deck.activeFolders.add(deckFolderKey);
                     this.expandFolder(deckFolderEl);
@@ -200,11 +201,9 @@ export class DueTodayView extends ItemView {
 
         navFileTitle.addEventListener(
             "click",
-            async (event: MouseEvent) => {
+            (event: MouseEvent) => {
                 event.preventDefault();
-                this.plugin.lastSelectedReviewDeck = deck.deckName;
-                await this.app.workspace.getLeaf().openFile(file);
-                return false;
+                void this.plugin.openFromDeck(deck.deckName, file);
             },
             false,
         );

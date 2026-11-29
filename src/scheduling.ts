@@ -23,19 +23,19 @@ function getFractionalPart(num: number): number {
 
 /* Convert from the note interval mapping to Date/window.moment
  * expectations
- * - .0 == Sunday
- * - .1 == Sunday
- * - .2 == Monday
- * - .3 == Tuesday
- * - .4 == Wednesday
- * - .5 == Thursday
- * - .6 == Friday
- * - .7 == Saturday
- * - .8 == Sunday
- * - .9 == Sunday
+ * - .0 === Sunday
+ * - .1 === Sunday
+ * - .2 === Monday
+ * - .3 === Tuesday
+ * - .4 === Wednesday
+ * - .5 === Thursday
+ * - .6 === Friday
+ * - .7 === Saturday
+ * - .8 === Sunday
+ * - .9 === Sunday
  */
 function normalizeDay(input_day: number): number {
-    if (input_day == 0) {
+    if (input_day === 0) {
         return 0;
     } else if (input_day >= 1 && input_day <= 7) {
         return input_day - 1;
@@ -67,7 +67,7 @@ export function calculateDueDate(interval: number, schedule_weekends = true): Mo
         // scheduling options
         const target_day = normalizeDay(Math.round(getFractionalPart(interval) * 10));
         dueDate = adjustToTargetDate(dueDate, target_day);
-    } else if (!schedule_weekends && (dueDate.day() == 0 || dueDate.day() == 6)) {
+    } else if (!schedule_weekends && (dueDate.day() === 0 || dueDate.day() === 6)) {
         // Generate a random weekday choice (rather than stacking everything
         // on a Monday or Tuesday). Though short intervals WILL land
         // on Monday rather than being pushed super far out.
@@ -152,7 +152,7 @@ export function schedule(
         }
 
         interval = Math.round(interval * 10) / 10;
-    } else if (ease == 0) {
+    } else if (ease === 0) {
         // When ease is zero, we just review a note on a periodic basis.
 
         // Easy and hard adjust the periodic interval, but we have to be careful
@@ -191,7 +191,7 @@ export function schedule(
         }
 
         // Special case for the first interval: we'll go to our planned initial review point
-        if (interval == 1) {
+        if (interval === 1) {
             interval = settingsObj.geometricNoteFirstReviewInterval;
         } else {
             // The -1 multiplication is because ease is marked negative to

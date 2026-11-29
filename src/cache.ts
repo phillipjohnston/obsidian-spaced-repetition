@@ -1,25 +1,26 @@
 import { NoteTypes } from "src/review-deck";
 
-export const CACHE_VERSION = 2; // Bumped version since we removed PageRank
+// v3: dropped vaultPath/noteCount; entries are reconciled against file mtimes on sync
+export const CACHE_VERSION = 3;
+
+export interface CachedScheduling {
+    srDue: string;
+    srInterval: number;
+    srEase: number;
+    noteType: NoteTypes;
+    rebalance: boolean;
+}
 
 export interface CachedNote {
     path: string;
     tags: string[];
     reviewTags: string[]; // Tags matching tagsToReview setting
-    scheduling: {
-        srDue: string;
-        srInterval: number;
-        srEase: number;
-        noteType: NoteTypes;
-        rebalance: boolean;
-    } | null;
+    scheduling: CachedScheduling | null;
     mtime: number;
 }
 
 export interface ReviewCache {
     version: number;
-    vaultPath: string;
-    noteCount: number;
     notes: Record<string, CachedNote>;
     settings: {
         tagsToReview: string[];

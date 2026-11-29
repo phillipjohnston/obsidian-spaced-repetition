@@ -59,9 +59,6 @@ export default {
     MAX_INTERVAL: "Maximum interval in days",
     MAX_INTERVAL_DESC: "Allows you to place an upper limit on the interval (default = 100 years).",
     MAX_INTERVAL_MIN_WARNING: "The maximum interval must be at least 1 day.",
-    MAX_LINK_CONTRIB: "Maximum link contribution",
-    MAX_LINK_CONTRIB_DESC:
-        "Maximum contribution of the weighted ease of linked notes to the initial ease.",
     GEOMETRIC_NOTE_FACTOR: "Geometric note factor",
     GEOMETRIC_NOTE_FACTOR_DESC:
         "The multiplication factor for geometric note intervals (default = 2.91, based on gwern's research)",

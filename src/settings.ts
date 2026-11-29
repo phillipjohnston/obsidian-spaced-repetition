@@ -2,6 +2,7 @@ import { Notice, PluginSettingTab, Setting, App } from "obsidian";
 import type SRPlugin from "src/main";
 import { t } from "src/lang/helpers";
 import { setLogDebugMode } from "src/logger";
+import { parseTagList } from "src/note-utils";
 
 export type NoteTypeDefault = "standard" | "geometric" | "periodic";
 
@@ -32,7 +33,6 @@ export interface SRSettings {
     lapsesIntervalChange: number;
     easyBonus: number;
     maximumInterval: number;
-    maxLinkFactor: number;
     geometricNoteFactor: number;
     geometricNoteFirstReviewInterval: number;
     periodicNoteDefaultInterval: number;
@@ -67,7 +67,6 @@ export const DEFAULT_SETTINGS: SRSettings = {
     lapsesIntervalChange: 0.5,
     easyBonus: 1.3,
     maximumInterval: 36525,
-    maxLinkFactor: 1.0,
     geometricNoteFactor: 2.91,
     geometricNoteFirstReviewInterval: 30,
     periodicNoteDefaultInterval: 30,
@@ -77,9 +76,11 @@ export const DEFAULT_SETTINGS: SRSettings = {
 
 // https://github.com/mgmeyers/obsidian-kanban/blob/main/src/Settings.ts
 let applyDebounceTimer = 0;
-function applySettingsUpdate(callback: () => void): void {
+function applySettingsUpdate(callback: () => void | Promise<void>): void {
     clearTimeout(applyDebounceTimer);
-    applyDebounceTimer = window.setTimeout(callback, 512);
+    applyDebounceTimer = window.setTimeout(() => {
+        void callback();
+    }, 512);
 }
 
 export class SRSettingTab extends PluginSettingTab {
@@ -115,6 +116,7 @@ export class SRSettingTab extends PluginSettingTab {
                                 .map((v) => v.trim())
                                 .filter((v) => v);
                             await this.plugin.savePluginData();
+                            await this.plugin.sync();
                         });
                     }),
             );
@@ -129,8 +131,9 @@ export class SRSettingTab extends PluginSettingTab {
                     .setValue(this.plugin.data.settings.tagsToReview.join(" "))
                     .onChange((value) => {
                         applySettingsUpdate(async () => {
-                            this.plugin.data.settings.tagsToReview = value.split(/\s+/);
+                            this.plugin.data.settings.tagsToReview = parseTagList(value);
                             await this.plugin.savePluginData();
+                            await this.plugin.sync();
                         });
                     }),
             );
@@ -581,30 +584,6 @@ export class SRSettingTab extends PluginSettingTab {
                     .onClick(async () => {
                         this.plugin.data.settings.maximumInterval =
                             DEFAULT_SETTINGS.maximumInterval;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
-
-        new Setting(containerEl)
-            .setName(t("MAX_LINK_CONTRIB"))
-            .setDesc(t("MAX_LINK_CONTRIB_DESC"))
-            .addSlider((slider) =>
-                slider
-                    .setLimits(0, 100, 1)
-                    .setValue(this.plugin.data.settings.maxLinkFactor * 100)
-                    .setDynamicTooltip()
-                    .onChange(async (value: number) => {
-                        this.plugin.data.settings.maxLinkFactor = value / 100;
-                        await this.plugin.savePluginData();
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.maxLinkFactor = DEFAULT_SETTINGS.maxLinkFactor;
                         await this.plugin.savePluginData();
                         this.display();
                     });

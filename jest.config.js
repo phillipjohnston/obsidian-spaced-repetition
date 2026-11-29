@@ -9,7 +9,13 @@ module.exports = {
     },
     moduleFileExtensions: ["js", "jsx", "ts", "tsx", "json", "node", "d.ts"],
     roots: ["<rootDir>/src/", "<rootDir>/tests/unit/"],
-    collectCoverageFrom: ["src/**/lang/*.ts", "src/parser.ts", "src/scheduling.ts", "utils.ts"],
+    collectCoverageFrom: [
+        "src/**/lang/*.ts",
+        "src/scheduling.ts",
+        "src/review-deck.ts",
+        "src/reschedule.ts",
+        "src/note-utils.ts",
+    ],
     coveragePathIgnorePatterns: [
         "/node_modules/",
         "src/lang/locale/",
