@@ -32,7 +32,14 @@ import {
 } from "src/note-utils";
 import { t } from "src/lang/helpers";
 import { appIcon } from "src/icons/appicon";
-import { ReviewCache, CachedNote, CachedScheduling, CACHE_VERSION } from "src/cache";
+import {
+    CACHE_VERSION,
+    CacheFile,
+    CachedNote,
+    CachedScheduling,
+    ReviewCache,
+    sameContent,
+} from "src/cache";
 
 interface PluginData {
     settings: SRSettings;
@@ -81,13 +88,18 @@ export default class SRPlugin extends Plugin {
     public lastSelectedReviewDeck: string | null = null;
 
     private cache: ReviewCache | null = null;
-    private cacheSaveTimer = 0;
+    private cacheFile!: CacheFile;
 
     /** Paths the plugin just wrote to, mapped to when the suppression expires. */
     private selfWrites = new Map<string, number>();
 
     async onload(): Promise<void> {
         await this.loadPluginData();
+        this.cacheFile = new CacheFile(
+            this.app.vault.adapter,
+            `${this.manifest.dir}/cache.json`,
+            () => this.cache,
+        );
 
         appIcon();
         setLogDebugMode(this.data.settings.showDebugMessages);
@@ -186,8 +198,9 @@ export default class SRPlugin extends Plugin {
             id: "srs-note-review-force-rebuild-cache",
             name: "Force Rebuild Cache",
             callback: async () => {
-                await this.invalidateCache();
+                await this.cacheFile.delete();
                 await this.sync(true);
+                await this.cacheFile.flush();
                 new Notice("Cache rebuilt successfully");
             },
         });
@@ -243,12 +256,7 @@ export default class SRPlugin extends Plugin {
     }
 
     onunload(): void {
-        // Flush any pending debounced cache write
-        if (this.cacheSaveTimer) {
-            window.clearTimeout(this.cacheSaveTimer);
-            this.cacheSaveTimer = 0;
-            void this.writeCache();
-        }
+        void this.cacheFile.flush();
     }
 
     private addActiveNoteCommand(
@@ -379,75 +387,61 @@ export default class SRPlugin extends Plugin {
 
     // Sync & cache
 
+    /**
+     * Bring the cache and decks in line with the vault, including changes made
+     * while Obsidian was closed (e.g. synced from another device).
+     */
     async sync(forceFullRebuild = false): Promise<void> {
         const startTime = Date.now();
 
         if (forceFullRebuild) {
             this.cache = null;
         } else if (!this.cache) {
-            this.cache = await this.loadCache();
+            const loaded = await this.cacheFile.load();
+            // Another sync may have finished in the meantime; its cache is newer
+            this.cache ??= loaded;
         }
         if (this.cache && !this.cacheMatchesSettings(this.cache)) {
             log_debug("[Cache] Settings changed, rebuilding");
             this.cache = null;
         }
 
-        const cache: ReviewCache = this.cache ?? {
-            version: CACHE_VERSION,
-            notes: {},
-            settings: {
-                tagsToReview: [...this.data.settings.tagsToReview],
-                noteFoldersToIgnore: [...this.data.settings.noteFoldersToIgnore],
-            },
-            lastUpdate: Date.now(),
-        };
-        this.cache = cache;
-
-        // Reconcile the cache with the vault: (re)index files that are new or
-        // modified since they were cached (e.g. synced from another device while
-        // Obsidian was closed) and drop entries for files that are gone.
-        const seen = new Set<string>();
-        let reindexed = 0;
+        // Every entry is rebuilt from Obsidian's in-memory metadata. That is fast,
+        // and an entry that was wrong when it was saved doesn't stay wrong, as it
+        // would if entries with an unchanged mtime were trusted. The saved entry
+        // stands in for files Obsidian hasn't indexed yet; a "changed" event
+        // follows for those.
+        const previous = this.cache?.notes ?? {};
+        const notes: Record<string, CachedNote> = {};
+        let changes = 0;
         for (const file of this.app.vault.getMarkdownFiles()) {
             if (this.isFileIgnored(file.path)) continue;
-            seen.add(file.path);
-            const cached = cache.notes[file.path];
-            if (!cached || cached.mtime !== file.stat.mtime) {
-                cache.notes[file.path] = this.buildCachedNote(file);
-                reindexed++;
-            }
+            const old = previous[file.path];
+            const entry = this.buildCachedNote(file) ?? old;
+            if (!entry) continue;
+            notes[file.path] = entry;
+            if (!old || !sameContent(old, entry)) changes++;
         }
-        for (const path of Object.keys(cache.notes)) {
-            if (!seen.has(path)) delete cache.notes[path];
+        for (const path of Object.keys(previous)) {
+            if (!(path in notes)) changes++;
         }
+
+        const { tagsToReview, noteFoldersToIgnore } = this.data.settings;
+        this.cache = {
+            version: CACHE_VERSION,
+            notes,
+            settings: {
+                tagsToReview: [...tagsToReview],
+                noteFoldersToIgnore: [...noteFoldersToIgnore],
+            },
+            lastUpdate: this.cache?.lastUpdate ?? Date.now(),
+        };
 
         this.rebuildDecks();
-        this.saveCache();
+        if (changes > 0) this.cacheFile.saveLater();
 
-        log_debug(`[Sync] Reindexed ${reindexed} notes; completed in ${Date.now() - startTime}ms`);
+        log_debug(`[Sync] ${changes} notes changed; completed in ${Date.now() - startTime}ms`);
         this.refreshUI();
-    }
-
-    private getCacheFilePath(): string {
-        return `${this.manifest.dir}/cache.json`;
-    }
-
-    private async loadCache(): Promise<ReviewCache | null> {
-        try {
-            const data = await this.app.vault.adapter.read(this.getCacheFilePath());
-            const cache = JSON.parse(data) as ReviewCache;
-
-            if (cache.version !== CACHE_VERSION || !cache.notes || !cache.settings) {
-                log_debug("[Cache] Missing, outdated or corrupted; rebuilding");
-                return null;
-            }
-
-            log_debug(`[Cache] Loaded cache with ${Object.keys(cache.notes).length} notes`);
-            return cache;
-        } catch (error) {
-            log_debug("[Cache] Error loading cache, will rebuild: " + errorMessage(error));
-            return null;
-        }
     }
 
     private cacheMatchesSettings(cache: ReviewCache): boolean {
@@ -459,39 +453,10 @@ export default class SRPlugin extends Plugin {
         );
     }
 
-    /** Debounced cache write. */
-    private saveCache(): void {
-        if (!this.cache) return;
-        window.clearTimeout(this.cacheSaveTimer);
-        this.cacheSaveTimer = window.setTimeout(() => {
-            this.cacheSaveTimer = 0;
-            void this.writeCache();
-        }, 2000);
-    }
-
-    private async writeCache(): Promise<void> {
-        if (!this.cache) return;
-        try {
-            this.cache.lastUpdate = Date.now();
-            await this.app.vault.adapter.write(this.getCacheFilePath(), JSON.stringify(this.cache));
-            log_debug("[Cache] Saved successfully");
-        } catch (error) {
-            log_debug("[Cache] Error saving cache: " + errorMessage(error));
-        }
-    }
-
-    private async invalidateCache(): Promise<void> {
-        this.cache = null;
-        try {
-            await this.app.vault.adapter.remove(this.getCacheFilePath());
-            log_debug("[Cache] Invalidated and deleted");
-        } catch {
-            log_debug("[Cache] No cache file to delete");
-        }
-    }
-
-    private buildCachedNote(file: TFile): CachedNote {
-        const fileCachedData = this.app.metadataCache.getFileCache(file) ?? {};
+    /** A note's cache entry, or null if Obsidian hasn't indexed the file yet. */
+    private buildCachedNote(file: TFile): CachedNote | null {
+        const fileCachedData = this.app.metadataCache.getFileCache(file);
+        if (!fileCachedData) return null;
         const frontmatter: FrontMatterCache | Record<string, unknown> =
             fileCachedData.frontmatter ?? {};
         const tags = getAllTags(fileCachedData) ?? [];
@@ -520,61 +485,70 @@ export default class SRPlugin extends Plugin {
 
     // Vault events
 
-    /** Rebuild one note's cache entry and deck placement. Returns true if anything changed. */
+    /** Rebuild one note's cache entry and deck placement. Returns true if the decks changed. */
     private refreshNote(file: TFile): boolean {
         if (!this.cache) return false;
-        const previous = this.cache.notes[file.path] ?? null;
+        const { notes } = this.cache;
+        const previous = notes[file.path] ?? null;
 
-        if (this.isFileIgnored(file.path)) {
-            if (!previous) return false;
-            delete this.cache.notes[file.path];
-            this.updateNoteInDecks(file.path, null);
-            return true;
+        const ignored = this.isFileIgnored(file.path);
+        const cached = ignored ? null : this.buildCachedNote(file);
+        if (cached) {
+            notes[file.path] = cached;
+            if (previous && sameContent(previous, cached)) return false;
+        } else {
+            // Not indexed yet: keep what we have until the "changed" event
+            if (!previous || !ignored) return false;
+            delete notes[file.path];
         }
 
-        const cached = this.buildCachedNote(file);
-        this.cache.notes[file.path] = cached;
-
-        const changed =
-            previous === null ||
-            JSON.stringify([previous.reviewTags, previous.scheduling]) !==
-                JSON.stringify([cached.reviewTags, cached.scheduling]);
-        if (changed) this.updateNoteInDecks(file.path, cached);
-        return changed;
+        this.cacheFile.saveLater();
+        if (!previous?.reviewTags.length && !cached?.reviewTags.length) return false;
+        this.updateNoteInDecks(file.path, cached);
+        return true;
     }
 
     private async onFileMetadataChanged(file: TFile): Promise<void> {
         if (!this.cache || file.extension !== "md") return;
 
         if (this.refreshNote(file)) this.refreshUI();
-        this.saveCache();
 
         if (this.consumeSelfWrite(file.path)) return;
         await this.maybeAutoReviewOnEdit(file);
     }
 
     private onFileDeleted(file: TFile): void {
-        if (!this.cache || !this.cache.notes[file.path]) return;
+        const entry = this.cache?.notes[file.path];
+        if (!this.cache || !entry) return;
         delete this.cache.notes[file.path];
+        this.cacheFile.saveLater();
+        if (entry.reviewTags.length === 0) return;
         this.updateNoteInDecks(file.path, null);
         this.refreshUI();
-        this.saveCache();
     }
 
     private onFileRenamed(file: TFile, oldPath: string): void {
         if (!this.cache || file.extension !== "md") return;
-        if (this.cache.notes[oldPath]) {
+
+        // Carry the entry over rather than relying on refreshNote alone: a rename
+        // doesn't change the content, so if the metadata isn't available under the
+        // new path yet, no "changed" event may come along to fill it in.
+        const entry = this.cache.notes[oldPath];
+        if (entry) {
             delete this.cache.notes[oldPath];
             this.updateNoteInDecks(oldPath, null);
+            const moved = { ...entry, path: file.path };
+            this.cache.notes[file.path] = moved;
+            this.updateNoteInDecks(file.path, moved);
+            this.cacheFile.saveLater();
         }
         if (oldPath in this.data.postponedOn) {
             this.data.postponedOn[file.path] = this.data.postponedOn[oldPath];
             delete this.data.postponedOn[oldPath];
             void this.savePluginData();
         }
-        this.refreshNote(file);
-        this.refreshUI();
-        this.saveCache();
+        const changed = this.refreshNote(file);
+        if (changed || entry?.reviewTags.length) this.refreshUI();
     }
 
     private markSelfWrite(path: string): void {
@@ -701,7 +675,7 @@ export default class SRPlugin extends Plugin {
             };
             this.cache.notes[note.path] = cached;
             this.updateNoteInDecks(note.path, cached);
-            this.saveCache();
+            this.cacheFile.saveLater();
         }
 
         new Notice(t("RESPONSE_RECEIVED"));
@@ -921,7 +895,7 @@ export default class SRPlugin extends Plugin {
             log_debug(`[Reschedule] ${file.path} -> ${dueString}`);
         }
 
-        this.saveCache();
+        this.cacheFile.saveLater();
         this.refreshUI();
         new Notice(`Rescheduled ${notes.length} notes`);
     }

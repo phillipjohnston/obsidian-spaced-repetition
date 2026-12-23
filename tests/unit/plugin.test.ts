@@ -6,6 +6,8 @@ import moment from "moment";
 // it the same way so both share one module instance (and `instanceof` works).
 import * as obsidian from "obsidian";
 
+import { CACHE_VERSION } from "src/cache";
+import type { ReviewCache } from "src/cache";
 import SRPlugin from "src/main";
 import { NoteTypes } from "src/review-deck";
 import type { RescheduleOptions } from "src/reschedule";
@@ -26,6 +28,9 @@ interface PluginInternals {
 // Wednesday 2024-01-10, midday local time
 const NOW = new Date(2024, 0, 10, 12, 0, 0);
 const TODAY = "2024-01-10";
+
+const MANIFEST = { id: "obsidian-note-review", dir: ".obsidian/plugins/obsidian-note-review" };
+const CACHE_PATH = `${MANIFEST.dir}/cache.json`;
 
 const realTimers = [
     "nextTick",
@@ -64,19 +69,23 @@ async function start(
     settings: Partial<SRSettings> = {},
     data: Record<string, unknown> | null = null,
 ): Promise<SRPlugin> {
-    const plugin = new SRPlugin(
-        app as never,
-        {
-            id: "obsidian-note-review",
-            dir: ".obsidian/plugins/obsidian-note-review",
-        } as never,
-    );
+    const plugin = new SRPlugin(app as never, MANIFEST as never);
     plugins.push(plugin);
     if (data) await internals(plugin).saveData(data);
     await plugin.onload();
     Object.assign(plugin.data.settings, { scheduleWeekends: true, ...settings });
     await plugin.sync();
     return plugin;
+}
+
+function writeCache(app: FakeApp, notes: ReviewCache["notes"]): Promise<void> {
+    const cache: ReviewCache = {
+        version: CACHE_VERSION,
+        notes,
+        settings: { tagsToReview: ["#review"], noteFoldersToIgnore: [] },
+        lastUpdate: 0,
+    };
+    return app.vault.adapter.write(CACHE_PATH, JSON.stringify(cache));
 }
 
 const internals = (plugin: SRPlugin) => plugin as unknown as PluginInternals;
@@ -404,6 +413,96 @@ describe("keeping decks in sync with the vault", () => {
         const deck = second.reviewDecks["#review"];
         expect(deck.dueCount()).toBe(0);
         expect(deck.newNotes.map((f) => f.path)).toEqual(["added.md"]);
+    });
+
+    test("a wrong cache entry is corrected even if the file hasn't changed", async () => {
+        const app = new App();
+        const file = app.addNote("note.md", {
+            tags: ["#review"],
+            frontmatter: scheduled("2024-01-01"),
+        });
+        const blank = { path: "note.md", tags: [], reviewTags: [], scheduling: null };
+        await writeCache(app, { "note.md": { ...blank, mtime: file.stat.mtime } });
+
+        const plugin = await start(app);
+        expect(plugin.reviewDecks["#review"].dueCount()).toBe(1);
+    });
+
+    test("files Obsidian hasn't indexed yet keep their cached entry", async () => {
+        const app = new App();
+        app.addNote("note.md", { tags: ["#review"], frontmatter: scheduled("2024-01-01") });
+        const first = await start(app);
+        first.onunload();
+
+        app.addNote("new.md", { tags: ["#review"] });
+        app.metadataCache.indexed.clear();
+        const second = await start(app);
+        const deck = second.reviewDecks["#review"];
+        expect(deck.scheduledNotes.map((sn) => sn.note.path)).toEqual(["note.md"]);
+        expect(deck.newNotes).toEqual([]);
+
+        app.edit("new.md"); // indexing finishes
+        await settle();
+        expect(deck.newNotes.map((f) => f.path)).toEqual(["new.md"]);
+    });
+
+    test("renaming a note whose metadata isn't available yet keeps it scheduled", async () => {
+        const app = new App();
+        app.addNote("old.md", { tags: ["#review"], frontmatter: scheduled("2024-01-01") });
+        const plugin = await start(app);
+
+        app.metadataCache.indexed.delete("old.md");
+        app.rename("old.md", "new.md");
+
+        const paths = plugin.reviewDecks["#review"].scheduledNotes.map((sn) => sn.note.path);
+        expect(paths).toEqual(["new.md"]);
+    });
+
+    test("the cache file is only written when an entry changed", async () => {
+        const app = new App();
+        app.addNote("note.md", { tags: ["#review"], frontmatter: scheduled("2024-01-01") });
+        app.addNote("other.md", { tags: ["#draft"] });
+        const write = jest.spyOn(app.vault.adapter, "write");
+        const plugin = await start(app);
+        plugin.onunload();
+        expect(write).toHaveBeenCalledTimes(1);
+
+        // Neither an edit to the body nor a sync that finds nothing new counts
+        app.edit("note.md");
+        app.edit("other.md");
+        await settle();
+        await plugin.sync();
+        plugin.onunload();
+        expect(write).toHaveBeenCalledTimes(1);
+
+        app.edit("other.md", { tags: ["#final"] });
+        await settle();
+        plugin.onunload();
+        expect(write).toHaveBeenCalledTimes(2);
+    });
+
+    test("overlapping syncs don't replace a newer cache with the saved one", async () => {
+        const app = new App();
+        app.addNote("note.md", { tags: ["#review"], frontmatter: scheduled("2024-01-01") });
+        (await start(app)).onunload();
+
+        const plugin = new SRPlugin(app as never, MANIFEST as never);
+        plugins.push(plugin);
+        await plugin.onload();
+        plugin.data.settings.tagsToReview = ["#review"];
+        await Promise.all([plugin.sync(), plugin.sync()]);
+        expect(plugin.reviewDecks["#review"].scheduledNotes).toHaveLength(1);
+    });
+
+    test("Force Rebuild Cache writes a new file straight away", async () => {
+        const app = new App();
+        app.addNote("note.md", { tags: ["#review"] });
+        await writeCache(app, {});
+        const plugin = await start(app);
+
+        await run(plugin, "srs-note-review-force-rebuild-cache");
+        const saved = JSON.parse(await app.vault.adapter.read(CACHE_PATH)) as ReviewCache;
+        expect(Object.keys(saved.notes)).toEqual(["note.md"]);
     });
 
     test("ignored folders respect path boundaries", async () => {
