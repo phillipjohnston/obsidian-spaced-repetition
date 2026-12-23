@@ -557,6 +557,9 @@ export default class SRPlugin extends Plugin {
             this.updateNoteInDecks(file.path, moved);
             this.cacheFile.saveLater();
         }
+        for (const deck of [...Object.values(this.reviewDecks), ...Object.values(this.tempDecks)]) {
+            deck.renameNote(oldPath, file.path);
+        }
         if (oldPath in this.data.postponedOn) {
             this.data.postponedOn[file.path] = this.data.postponedOn[oldPath];
             delete this.data.postponedOn[oldPath];

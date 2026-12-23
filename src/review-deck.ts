@@ -64,6 +64,12 @@ export class ReviewDeck {
         this.scheduledNotes = this.scheduledNotes.filter((sn) => sn.note.path !== path);
     }
 
+    /** Keep the review session's place when a note is renamed. */
+    public renameNote(oldPath: string, newPath: string): void {
+        if (this.lastOpened === oldPath) this.lastOpened = newPath;
+        if (this.skipped.delete(oldPath)) this.skipped.add(newPath);
+    }
+
     public startSession(): void {
         this.skipped.clear();
         this.lastOpened = null;

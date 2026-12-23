@@ -130,6 +130,16 @@ describe("nextNote", () => {
         expect(deck.nextNote(true, NOW)?.path).toBe("b");
     });
 
+    test("renameNote keeps the session's place", () => {
+        const deck = deckWith([sched("a", NOW - 2), sched("b", NOW - 1)]);
+        deck.lastOpened = "a";
+        deck.skipped.add("a");
+        deck.renameNote("a", "z");
+        deck.renameNote("other", "unrelated");
+        expect(deck.lastOpened).toBe("z");
+        expect([...deck.skipped]).toEqual(["z"]);
+    });
+
     test("startSession clears skip state", () => {
         const deck = deckWith([sched("a", NOW - 2)]);
         deck.skipped.add("a");

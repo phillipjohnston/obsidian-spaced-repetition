@@ -189,6 +189,18 @@ describe("review navigation", () => {
         expect(app.workspace.opened).toEqual(["a.md", "b.md", "c.md", "a.md"]);
     });
 
+    test("renaming the note under review doesn't end the session", async () => {
+        const app = new App();
+        threeDue(app);
+        const plugin = await start(app, { autoNextNote: true });
+
+        await run(plugin, "srs-note-review-open-note");
+        app.rename("a.md", "z.md");
+        await run(plugin, "srs-note-review-good");
+
+        expect(app.workspace.opened).toEqual(["a.md", "b.md"]);
+    });
+
     test("status bar counts a note with two review tags once", async () => {
         const app = new App();
         app.addNote("both.md", {
