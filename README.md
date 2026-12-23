@@ -39,13 +39,13 @@ If you want to schedule a note to resurface on a specific day of the week, then 
 - .5 == Thursday
 - .6 == Friday
 - .7 == Saturday
-- .8 == Saturday
+- .8 == Sunday
 - .9 == Sunday
 
 So example, repeat roughly every 30 days, scheduling for the next Tuesday, you would set:
 
 ```
-sr-interval: 30.2
+sr-interval: 30.3
 ```
 
 This works with any type of note.
@@ -78,8 +78,4 @@ npm run lint   # prettier, tsc, eslint
 npm test       # jest, with 100% coverage enforced on the logic modules
 ```
 
-If you want to run repo inside your vault, need to link after building:
-
-```
-    ln -s build/main.js main.js
-```
+The build writes `main.js` to the repository root, where Obsidian loads it from. Reload the plugin (or Obsidian) to pick up a new build.
