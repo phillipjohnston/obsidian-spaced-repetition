@@ -385,7 +385,7 @@ export default class SRPlugin extends Plugin {
     private refreshUI(): void {
         this.updateStatusBar();
         for (const leaf of this.app.workspace.getLeavesOfType(DUE_TODAY_VIEW_TYPE)) {
-            if (leaf.view instanceof DueTodayView) leaf.view.redraw();
+            if (leaf.view instanceof DueTodayView) leaf.view.requestRedraw();
         }
     }
 

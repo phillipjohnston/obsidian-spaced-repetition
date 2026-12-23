@@ -26,7 +26,8 @@ export class ReviewDeck {
     public deckName: string;
     public newNotes: TFile[] = [];
     public scheduledNotes: SchedNote[] = [];
-    public activeFolders: Set<string>;
+    /** Keys of the folders expanded in the Due Today pane. */
+    public activeFolders = new Set<string>();
 
     /** Paths skipped during the current review session of this deck. */
     public skipped = new Set<string>();
@@ -35,7 +36,6 @@ export class ReviewDeck {
 
     constructor(name: string) {
         this.deckName = name;
-        this.activeFolders = new Set([this.deckName]);
     }
 
     public get isEmpty(): boolean {

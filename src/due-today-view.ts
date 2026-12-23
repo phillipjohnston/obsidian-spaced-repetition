@@ -2,23 +2,31 @@ import { ItemView, WorkspaceLeaf, Menu, TFile } from "obsidian";
 
 import type SRPlugin from "src/main";
 import { COLLAPSE_ICON } from "src/constants";
-import { ReviewDeck, SchedNote } from "src/review-deck";
+import { ReviewDeck } from "src/review-deck";
 import { t } from "src/lang/helpers";
 
 export const DUE_TODAY_VIEW_TYPE = "due-today-view";
 
+const REDRAW_DELAY_MS = 50;
+
 export class DueTodayView extends ItemView {
     private plugin: SRPlugin;
+    private redrawTimer = 0;
 
     constructor(leaf: WorkspaceLeaf, plugin: SRPlugin) {
         super(leaf);
         this.plugin = plugin;
-        this.registerEvent(this.app.workspace.on("file-open", () => this.redraw()));
-        this.registerEvent(this.app.vault.on("rename", () => this.redraw()));
+        this.registerEvent(this.app.workspace.on("file-open", () => this.requestRedraw()));
     }
 
     public onOpen(): Promise<void> {
         this.redraw();
+        return Promise.resolve();
+    }
+
+    public onClose(): Promise<void> {
+        window.clearTimeout(this.redrawTimer);
+        this.redrawTimer = 0;
         return Promise.resolve();
     }
 
@@ -34,99 +42,57 @@ export class DueTodayView extends ItemView {
         return "SpacedRepIcon";
     }
 
-    public onHeaderMenu(menu: Menu): void {
-        menu.addItem((item) => {
-            item.setTitle(t("CLOSE"))
-                .setIcon("cross")
-                .onClick(() => {
-                    this.app.workspace.detachLeavesOfType(DUE_TODAY_VIEW_TYPE);
-                });
-        });
+    /** Redraw shortly, combining bursts of changes (e.g. a folder rename) into one. */
+    public requestRedraw(): void {
+        if (this.redrawTimer) return;
+        this.redrawTimer = window.setTimeout(() => {
+            this.redrawTimer = 0;
+            this.redraw();
+        }, REDRAW_DELAY_MS);
     }
 
-    public redraw(): void {
-        const activeFile: TFile | null = this.app.workspace.getActiveFile();
+    private redraw(): void {
+        const activePath = this.app.workspace.getActiveFile()?.path;
         const endOfToday = window.moment().endOf("day").valueOf();
+        const showNewNotes = this.plugin.data.settings.dueTodayShowNewNotes;
+        const decks = Object.entries(this.plugin.reviewDecks);
 
         const rootEl: HTMLElement = createDiv("nav-folder mod-root");
         const childrenEl: HTMLElement = rootEl.createDiv("nav-folder-children");
 
         let totalDue = 0;
-
-        for (const deckKey in this.plugin.reviewDecks) {
-            const deck: ReviewDeck = this.plugin.reviewDecks[deckKey];
-
-            // Collect notes due today or overdue (dueUnix <= end of today)
-            const dueNotes: SchedNote[] = deck.scheduledNotes.filter(
-                (sn) => sn.dueUnix <= endOfToday,
-            );
-
-            const showNewNotes = this.plugin.data.settings.dueTodayShowNewNotes;
-
-            // Only render deck if it has scheduled notes due, or new notes when enabled
-            const hasDueContent = dueNotes.length > 0 || (showNewNotes && deck.newNotes.length > 0);
-            if (!hasDueContent) {
-                continue;
-            }
-
+        for (const [deckKey, deck] of decks) {
+            const dueNotes = deck.dueNotes(endOfToday).map((sn) => sn.note);
+            const newNotes = showNewNotes ? deck.newNotes : [];
+            if (dueNotes.length === 0 && newNotes.length === 0) continue;
             totalDue += dueNotes.length;
 
+            // Reveal the open note
             const deckFolderKey = deckKey + ":due-today";
-            const deckCollapsed = !deck.activeFolders.has(deckFolderKey);
-
-            const deckFolderEl: HTMLElement = this.createFolder(
-                childrenEl,
-                `${deckKey} (${dueNotes.length})`,
-                deckCollapsed,
-                false,
-                deck,
-                deckFolderKey,
-            );
-            const deckChildrenEl = deckFolderEl.getElementsByClassName(
-                "nav-folder-children",
-            )[0] as HTMLElement;
-
-            // New (unscheduled) notes sub-folder
-            if (showNewNotes && deck.newNotes.length > 0) {
-                const newFolderKey = deckKey + ":due-today:new";
-                const newFolderCollapsed = !deck.activeFolders.has(newFolderKey);
-                const newFolderEl = this.createFolder(
-                    deckChildrenEl,
-                    t("DUE_TODAY_NEW"),
-                    newFolderCollapsed,
-                    deckCollapsed,
-                    deck,
-                    newFolderKey,
-                );
-                const newChildrenEl = newFolderEl.getElementsByClassName(
-                    "nav-folder-children",
-                )[0] as HTMLElement;
-
-                for (const file of deck.newNotes) {
-                    const fileIsOpen = activeFile !== null && file.path === activeFile.path;
-                    if (fileIsOpen) {
-                        deck.activeFolders.add(deckFolderKey);
-                        deck.activeFolders.add(newFolderKey);
-                        this.expandFolder(newFolderEl);
-                        this.expandFolder(deckFolderEl);
-                    }
-                    this.createFile(newChildrenEl, file, fileIsOpen, newFolderCollapsed, deck);
-                }
+            const newFolderKey = deckKey + ":due-today:new";
+            const isActive = (file: TFile) => file.path === activePath;
+            if (newNotes.some(isActive)) {
+                deck.activeFolders.add(deckFolderKey).add(newFolderKey);
+            } else if (dueNotes.some(isActive)) {
+                deck.activeFolders.add(deckFolderKey);
             }
 
-            // Due / overdue notes — flat list directly in deck folder
-            for (const sNote of dueNotes) {
-                const fileIsOpen = activeFile !== null && sNote.note.path === activeFile.path;
-                if (fileIsOpen) {
-                    deck.activeFolders.add(deckFolderKey);
-                    this.expandFolder(deckFolderEl);
+            const addFiles = (parentEl: HTMLElement, files: TFile[]) => {
+                for (const file of files) this.createFile(parentEl, file, isActive(file), deck);
+            };
+            const title = `${deckKey} (${dueNotes.length})`;
+            this.createFolder(childrenEl, title, deck, deckFolderKey, (deckChildrenEl) => {
+                if (newNotes.length > 0) {
+                    const newTitle = t("DUE_TODAY_NEW");
+                    this.createFolder(deckChildrenEl, newTitle, deck, newFolderKey, (el) =>
+                        addFiles(el, newNotes),
+                    );
                 }
-                this.createFile(deckChildrenEl, sNote.note, fileIsOpen, deckCollapsed, deck);
-            }
+                addFiles(deckChildrenEl, dueNotes);
+            });
         }
 
-        // Empty state
-        if (totalDue === 0 && Object.keys(this.plugin.reviewDecks).length > 0) {
+        if (totalDue === 0 && decks.length > 0) {
             const emptyEl = childrenEl.createDiv("nav-file");
             emptyEl.createDiv("nav-file-title").setText(t("DUE_TODAY_EMPTY"));
         }
@@ -136,99 +102,64 @@ export class DueTodayView extends ItemView {
         contentEl.appendChild(rootEl);
     }
 
+    /**
+     * Add a collapsible folder. Its contents are only created while it's expanded:
+     * a deck can have thousands of due notes, and the pane is redrawn often.
+     */
     private createFolder(
         parentEl: HTMLElement,
         folderTitle: string,
-        collapsed: boolean,
-        hidden: boolean,
         deck: ReviewDeck,
         folderKey: string,
-    ): HTMLElement {
+        renderChildren: (childrenEl: HTMLElement) => void,
+    ): void {
         const folderEl = parentEl.createDiv("nav-folder");
         const folderTitleEl = folderEl.createDiv("nav-folder-title");
         const childrenEl = folderEl.createDiv("nav-folder-children");
         const collapseIconEl = folderTitleEl.createDiv(
             "nav-folder-collapse-indicator collapse-icon",
         );
-
         collapseIconEl.innerHTML = COLLAPSE_ICON;
-        if (collapsed) {
-            (collapseIconEl.childNodes[0] as HTMLElement).style.transform = "rotate(-90deg)";
-        }
-
         folderTitleEl.createDiv("nav-folder-title-content").setText(folderTitle);
 
-        if (hidden) {
-            folderEl.style.display = "none";
-        }
+        const render = () => {
+            const expanded = deck.activeFolders.has(folderKey);
+            const iconEl = collapseIconEl.childNodes[0] as HTMLElement;
+            iconEl.style.transform = expanded ? "" : "rotate(-90deg)";
+            childrenEl.empty();
+            if (expanded) renderChildren(childrenEl);
+        };
+        render();
 
         folderTitleEl.onClickEvent(() => {
-            for (const child of childrenEl.childNodes as NodeListOf<HTMLElement>) {
-                if (child.style.display === "block" || child.style.display === "") {
-                    child.style.display = "none";
-                    (collapseIconEl.childNodes[0] as HTMLElement).style.transform =
-                        "rotate(-90deg)";
-                    deck.activeFolders.delete(folderKey);
-                } else {
-                    child.style.display = "block";
-                    (collapseIconEl.childNodes[0] as HTMLElement).style.transform = "";
-                    deck.activeFolders.add(folderKey);
-                }
-            }
+            if (!deck.activeFolders.delete(folderKey)) deck.activeFolders.add(folderKey);
+            render();
         });
-
-        return folderEl;
     }
 
     private createFile(
-        folderChildrenEl: HTMLElement,
+        parentEl: HTMLElement,
         file: TFile,
-        fileElActive: boolean,
-        hidden: boolean,
+        isActive: boolean,
         deck: ReviewDeck,
     ): void {
-        const navFileEl: HTMLElement = folderChildrenEl.createDiv("nav-file");
-        if (hidden) {
-            navFileEl.style.display = "none";
-        }
-
-        const navFileTitle = navFileEl.createDiv("nav-file-title");
-        if (fileElActive) {
+        const navFileTitle = parentEl.createDiv("nav-file").createDiv("nav-file-title");
+        if (isActive) {
             navFileTitle.addClass("is-active");
         }
 
         navFileTitle.createDiv("nav-file-title-content").setText(file.basename);
 
-        navFileTitle.addEventListener(
-            "click",
-            (event: MouseEvent) => {
-                event.preventDefault();
-                void this.plugin.openFromDeck(deck.deckName, file);
-            },
-            false,
-        );
+        navFileTitle.addEventListener("click", (event: MouseEvent) => {
+            event.preventDefault();
+            void this.plugin.openFromDeck(deck.deckName, file);
+        });
 
-        navFileTitle.addEventListener(
-            "contextmenu",
-            (event: MouseEvent) => {
-                event.preventDefault();
-                const fileMenu: Menu = new Menu();
-                this.app.workspace.trigger("file-menu", fileMenu, file, "my-context-menu", null);
-                fileMenu.showAtPosition({ x: event.pageX, y: event.pageY });
-                return false;
-            },
-            false,
-        );
-    }
-
-    private expandFolder(folderEl: HTMLElement): void {
-        const collapseIconEl = folderEl.find("div.nav-folder-collapse-indicator");
-        if (collapseIconEl) {
-            (collapseIconEl.childNodes[0] as HTMLElement).style.transform = "";
-        }
-        const childrenEl = folderEl.find("div.nav-folder-children");
-        if (childrenEl) {
-            childrenEl.style.display = "";
-        }
+        navFileTitle.addEventListener("contextmenu", (event: MouseEvent) => {
+            event.preventDefault();
+            const fileMenu: Menu = new Menu();
+            this.app.workspace.trigger("file-menu", fileMenu, file, "my-context-menu", null);
+            fileMenu.showAtPosition({ x: event.pageX, y: event.pageY });
+        });
     }
 }

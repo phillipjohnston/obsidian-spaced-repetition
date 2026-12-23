@@ -347,9 +347,41 @@ export class Setting {
 }
 
 export class ItemView {
-    containerEl = { children: [] };
-    constructor(public leaf: unknown) {}
+    app: App;
+    containerEl = document.createElement("div");
+    constructor(public leaf: { app: App }) {
+        this.app = leaf.app;
+        // Header and content, as in the app
+        this.containerEl.append(document.createElement("div"), document.createElement("div"));
+    }
     registerEvent(): void {}
+}
+
+/** The DOM helpers Obsidian adds, as far as the plugin's views use them. */
+export function installDomHelpers(): void {
+    const createDiv = (cls: string): HTMLElement => {
+        const el = document.createElement("div");
+        el.className = cls;
+        return el;
+    };
+    (window as any).createDiv = createDiv;
+    Object.assign(HTMLElement.prototype, {
+        createDiv(this: HTMLElement, cls: string): HTMLElement {
+            return this.appendChild(createDiv(cls));
+        },
+        setText(this: HTMLElement, text: string): void {
+            this.textContent = text;
+        },
+        addClass(this: HTMLElement, cls: string): void {
+            this.classList.add(cls);
+        },
+        empty(this: HTMLElement): void {
+            this.replaceChildren();
+        },
+        onClickEvent(this: HTMLElement, listener: () => void): void {
+            this.addEventListener("click", listener);
+        },
+    });
 }
 
 export class WorkspaceLeaf {}
