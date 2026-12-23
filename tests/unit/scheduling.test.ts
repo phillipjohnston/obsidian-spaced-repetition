@@ -174,7 +174,7 @@ test("Test standard note without load balancing", () => {
 
 test("Test responses that don't adjust a standard note", () => {
     expect(
-        schedule(ReviewResponse.Reset, 5, DEFAULT_SETTINGS.baseEase, 0, DEFAULT_SETTINGS),
+        schedule(ReviewResponse.Postpone, 5, DEFAULT_SETTINGS.baseEase, 0, DEFAULT_SETTINGS),
     ).toEqual({
         ease: DEFAULT_SETTINGS.baseEase,
         interval: 5,

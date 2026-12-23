@@ -1,15 +1,14 @@
-test("Test translation without interpolation in English", () => {
-    jest.isolateModules(() => {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const { t } = require("src/lang/helpers");
-        expect(t("DUE_TODAY_NEW")).toEqual("New");
-    });
+import { t } from "src/lang/helpers";
+
+test("returns plain strings as they are", () => {
+    expect(t("DUE_TODAY_NEW")).toEqual("New");
 });
 
-test("Test translation with interpolation in English", () => {
-    jest.isolateModules(() => {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const { t } = require("src/lang/helpers");
-        expect(t("NO_DECK_EXISTS", { deckName: "test" })).toEqual("No deck exists for test");
-    });
+test("fills in placeholders", () => {
+    expect(t("NO_DECK_EXISTS", { deckName: "test" })).toEqual("No deck exists for test");
+    expect(t("NO_DECK_EXISTS", { deckName: "`${1}`" })).toEqual("No deck exists for `${1}`");
+});
+
+test("leaves placeholders without a value visible", () => {
+    expect(t("NO_DECK_EXISTS")).toEqual("No deck exists for ${deckName}");
 });

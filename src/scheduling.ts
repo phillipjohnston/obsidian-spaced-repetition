@@ -6,7 +6,6 @@ export enum ReviewResponse {
     Easy,
     Good,
     Hard,
-    Reset,
     Postpone,
     PostponeLong,
     DoubleInterval,

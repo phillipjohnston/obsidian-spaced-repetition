@@ -1,7 +1,3 @@
-// TODO:
-// - remove flashcard references
-// - gut/simplify Locale support
-
 import {
     Notice,
     Plugin,
