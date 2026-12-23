@@ -1,4 +1,4 @@
-import { schedule, ReviewResponse } from "src/scheduling";
+import { doubleInterval, schedule, ReviewResponse } from "src/scheduling";
 import { DEFAULT_SETTINGS } from "src/settings";
 
 test("Test reviewing with default settings", () => {
@@ -134,6 +134,34 @@ test("Test load balancing", () => {
     });
 });
 
+test("Load balancing never picks an interval below one day", () => {
+    // Day 0 is free and day 1 is not, but 0 would mean "due again today"
+    const dueDates = { 1: 3, 2: 5 };
+    expect(
+        schedule(ReviewResponse.Hard, 1, DEFAULT_SETTINGS.baseEase, 0, DEFAULT_SETTINGS, dueDates),
+    ).toEqual({ ease: DEFAULT_SETTINGS.baseEase - 20, interval: 1 });
+    expect(dueDates).toEqual({ 1: 4, 2: 5 });
+});
+
+test("A stored interval of zero recovers on the next review", () => {
+    expect(schedule(ReviewResponse.Good, 0, 230, 0, DEFAULT_SETTINGS, {})).toEqual({
+        ease: 230,
+        interval: 1,
+    });
+});
+
+describe("doubleInterval", () => {
+    test("doubles whole days", () => {
+        expect(doubleInterval(30, 36525)).toBe(60);
+        expect(doubleInterval(30, 50)).toBe(50);
+    });
+
+    test("keeps the day-of-week fraction", () => {
+        expect(doubleInterval(30.2, 36525)).toBe(60.2);
+        expect(doubleInterval(14.5, 36525)).toBe(28.5);
+    });
+});
+
 test("Test standard note without load balancing", () => {
     // (1 * 250) / 100 = 2.5, kept to one decimal place
     expect(
@@ -178,7 +206,12 @@ describe("Periodic notes (ease == 0)", () => {
     test("Hard shortens the interval, preserving the day-of-week fraction", () => {
         const result = schedule(ReviewResponse.Hard, 10.3, 0, 0, DEFAULT_SETTINGS);
         expect(result.ease).toEqual(0);
-        expect(result.interval).toBeCloseTo(5.3);
+        expect(result.interval).toBe(5.3);
+    });
+
+    test("The stored interval has no floating-point residue", () => {
+        // 28.4 - 28 is 0.3999999999999986
+        expect(schedule(ReviewResponse.Hard, 28.4, 0, 0, DEFAULT_SETTINGS).interval).toBe(14.4);
     });
 });
 

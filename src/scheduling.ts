@@ -21,6 +21,14 @@ function getFractionalPart(num: number): number {
     return num - Math.floor(num);
 }
 
+/**
+ * Whole days plus the day-of-week fraction, without the binary floating-point
+ * residue the bare sum can leave (e.g. 14.399999999999999 for 14.4).
+ */
+function withFractionalPart(wholeDays: number, fractional: number): number {
+    return Math.round((wholeDays + fractional) * 1e6) / 1e6;
+}
+
 /* Convert from the note interval mapping to Date/window.moment
  * expectations
  * - .0 === Sunday
@@ -97,6 +105,12 @@ export function generatePostponeInterval(
     return postpone_interval;
 }
 
+/** Double the whole days of an interval, keeping its day-of-week fraction. */
+export function doubleInterval(interval: number, maximumInterval: number): number {
+    const doubled = withFractionalPart(Math.floor(interval) * 2, getFractionalPart(interval));
+    return Math.min(doubled, maximumInterval);
+}
+
 export function schedule(
     response: ReviewResponse,
     interval: number,
@@ -125,7 +139,9 @@ export function schedule(
 
         // replaces random fuzz with load balancing over the fuzz interval
         if (dueDates !== undefined) {
-            interval = Math.round(interval);
+            // Never below one day: 0 means "due again today", and a stored
+            // interval of 0 stays 0 however often it is multiplied.
+            interval = Math.max(1, Math.round(interval));
             if (!Object.prototype.hasOwnProperty.call(dueDates, interval)) {
                 dueDates[interval] = 0;
             } else {
@@ -138,6 +154,7 @@ export function schedule(
                 const originalInterval = interval;
                 outer: for (let i = 1; i <= fuzz; i++) {
                     for (const ivl of [originalInterval - i, originalInterval + i]) {
+                        if (ivl < 1) continue;
                         if (!Object.prototype.hasOwnProperty.call(dueDates, ivl)) {
                             dueDates[ivl] = 0;
                             interval = ivl;
@@ -159,10 +176,10 @@ export function schedule(
         // to not adjust the fractional portion for days-of-the-week
         if (response === ReviewResponse.Easy) {
             const fractional = getFractionalPart(interval);
-            interval = Math.round(Math.floor(interval) * 1.2) + fractional;
+            interval = withFractionalPart(Math.round(Math.floor(interval) * 1.2), fractional);
         } else if (response === ReviewResponse.Hard) {
             const fractional = getFractionalPart(interval);
-            interval = Math.round(Math.floor(interval) * 0.5) + fractional;
+            interval = withFractionalPart(Math.round(Math.floor(interval) * 0.5), fractional);
         }
     } else {
         // The goal here is a geometric series that allows for greatly increasing expansion of intervals
@@ -202,7 +219,10 @@ export function schedule(
             // because we just want the interval to progress normally, rather than
             // increasing because there was a small delay in reviewing.
             const fractional = getFractionalPart(interval);
-            interval = Math.floor(Math.floor(interval) * (-1 * ease)) + fractional;
+            interval = withFractionalPart(
+                Math.floor(Math.floor(interval) * (-1 * ease)),
+                fractional,
+            );
         }
     }
 

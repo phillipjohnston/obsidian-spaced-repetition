@@ -19,6 +19,7 @@ import { DueTodayView, DUE_TODAY_VIEW_TYPE } from "src/due-today-view";
 import {
     ReviewResponse,
     calculateDueDate,
+    doubleInterval,
     schedule,
     generatePostponeInterval,
 } from "src/scheduling";
@@ -680,7 +681,7 @@ export default class SRPlugin extends Plugin {
             response === ReviewResponse.DoubleInterval ||
             response === ReviewResponse.DoubleIntervalSchedule
         ) {
-            interval = Math.min(interval * 2, this.data.settings.maximumInterval);
+            interval = doubleInterval(interval, this.data.settings.maximumInterval);
             due = calculateDueDate(interval, scheduleWeekends);
             log_debug("Doubling interval to " + interval + " days");
         } else {
