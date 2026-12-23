@@ -318,7 +318,7 @@ export class Plugin {
 }
 
 export class PluginSettingTab {
-    containerEl = {};
+    containerEl = document.createElement("div");
     constructor(
         public app: App,
         public plugin: unknown,
@@ -338,12 +338,69 @@ export class FuzzySuggestModal<T> extends Modal {
     }
 }
 
-export class Setting {
-    constructor(_containerEl: unknown) {
+/** One control of a setting: remembers what each chained call was given. */
+export class FakeControl {
+    calls: Record<string, unknown[][]> = {};
+
+    constructor(public kind: string) {
         return new Proxy(this, {
-            get: (target, prop) => (prop in target ? (target as any)[prop] : () => target),
+            get: (target, prop, proxy) =>
+                prop in target
+                    ? (target as any)[prop]
+                    : (...args: unknown[]) => {
+                          (target.calls[String(prop)] ??= []).push(args);
+                          return proxy;
+                      },
         });
     }
+
+    /** The value last shown. */
+    get value(): unknown {
+        return this.calls.setValue?.at(-1)?.[0];
+    }
+
+    /** Simulate the user changing the value or clicking. */
+    async change(value: unknown): Promise<void> {
+        await (this.calls.onChange[0][0] as Handler)(value);
+    }
+    async click(): Promise<void> {
+        await (this.calls.onClick[0][0] as Handler)();
+    }
+}
+
+export class Setting {
+    /** Every setting created since this was last cleared. */
+    static all: Setting[] = [];
+    name = "";
+    desc = "";
+    controls: FakeControl[] = [];
+
+    constructor(_containerEl: unknown) {
+        Setting.all.push(this);
+    }
+
+    setName(name: string): this {
+        this.name = name;
+        return this;
+    }
+    setDesc(desc: string): this {
+        this.desc = desc;
+        return this;
+    }
+
+    private add(kind: string, configure: (control: FakeControl) => unknown): this {
+        const control = new FakeControl(kind);
+        this.controls.push(control);
+        configure(control);
+        return this;
+    }
+    addText = (cb: Handler) => this.add("text", cb);
+    addTextArea = (cb: Handler) => this.add("textarea", cb);
+    addToggle = (cb: Handler) => this.add("toggle", cb);
+    addDropdown = (cb: Handler) => this.add("dropdown", cb);
+    addSlider = (cb: Handler) => this.add("slider", cb);
+    addExtraButton = (cb: Handler) => this.add("extraButton", cb);
+    addButton = (cb: Handler) => this.add("button", cb);
 }
 
 export class ItemView {
@@ -359,15 +416,20 @@ export class ItemView {
 
 /** The DOM helpers Obsidian adds, as far as the plugin's views use them. */
 export function installDomHelpers(): void {
-    const createDiv = (cls: string): HTMLElement => {
+    const createDiv = (cls = ""): HTMLElement => {
         const el = document.createElement("div");
         el.className = cls;
         return el;
     };
     (window as any).createDiv = createDiv;
     Object.assign(HTMLElement.prototype, {
-        createDiv(this: HTMLElement, cls: string): HTMLElement {
+        createDiv(this: HTMLElement, cls?: string): HTMLElement {
             return this.appendChild(createDiv(cls));
+        },
+        createEl(this: HTMLElement, tag: string, options: { text: string }): HTMLElement {
+            const el = this.appendChild(document.createElement(tag));
+            el.textContent = options.text;
+            return el;
         },
         setText(this: HTMLElement, text: string): void {
             this.textContent = text;

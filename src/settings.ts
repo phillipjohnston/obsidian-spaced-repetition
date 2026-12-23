@@ -74,13 +74,24 @@ export const DEFAULT_SETTINGS: SRSettings = {
     showDebugMessages: false,
 };
 
-// https://github.com/mgmeyers/obsidian-kanban/blob/main/src/Settings.ts
-let applyDebounceTimer = 0;
-function applySettingsUpdate(callback: () => void | Promise<void>): void {
-    clearTimeout(applyDebounceTimer);
-    applyDebounceTimer = window.setTimeout(() => {
-        void callback();
-    }, 512);
+type KeysOfType<T> = {
+    [K in keyof SRSettings]: SRSettings[K] extends T ? K : never;
+}[keyof SRSettings];
+type ToggleKey = KeysOfType<boolean>;
+type NumberKey = KeysOfType<number>;
+
+/** Wait this long after the last keystroke before applying a text setting. */
+const APPLY_DELAY_MS = 512;
+
+interface NumberSettingOptions {
+    key: NumberKey;
+    name: string;
+    desc?: string;
+    /** Shown when the value is rejected by `isValid`. */
+    warning: string;
+    isValid?: (value: number) => boolean;
+    parse?: (text: string) => number;
+    format?: (value: number) => string;
 }
 
 export class SRSettingTab extends PluginSettingTab {
@@ -91,127 +102,144 @@ export class SRSettingTab extends PluginSettingTab {
         this.plugin = plugin;
     }
 
+    private async update(changes: Partial<SRSettings>): Promise<void> {
+        Object.assign(this.plugin.data.settings, changes);
+        await this.plugin.savePluginData();
+    }
+
+    /** A debouncer for one control, so that editing another doesn't cancel it. */
+    private debouncer(): { run(callback: () => Promise<void>): void; cancel(): void } {
+        let timer = 0;
+        return {
+            run: (callback) => {
+                window.clearTimeout(timer);
+                timer = window.setTimeout(() => void callback(), APPLY_DELAY_MS);
+            },
+            cancel: () => window.clearTimeout(timer),
+        };
+    }
+
+    private addToggle(name: string, desc: string | null, key: ToggleKey): void {
+        const setting = new Setting(this.containerEl).setName(name);
+        if (desc !== null) setting.setDesc(desc);
+        setting.addToggle((toggle) =>
+            toggle
+                .setValue(this.plugin.data.settings[key])
+                .onChange((value) => this.update({ [key]: value })),
+        );
+    }
+
+    /** A text area whose changes require the decks to be rebuilt. */
+    private addListSetting(
+        name: string,
+        desc: string,
+        value: string,
+        apply: (text: string) => Partial<SRSettings>,
+    ): void {
+        const debouncer = this.debouncer();
+        new Setting(this.containerEl)
+            .setName(name)
+            .setDesc(desc)
+            .addTextArea((area) =>
+                area.setValue(value).onChange((text) =>
+                    debouncer.run(async () => {
+                        await this.update(apply(text));
+                        await this.plugin.sync();
+                    }),
+                ),
+            );
+    }
+
+    private addResetButton(setting: Setting, key: NumberKey, beforeReset?: () => void): void {
+        setting.addExtraButton((button) =>
+            button
+                .setIcon("reset")
+                .setTooltip(t("RESET_DEFAULT"))
+                .onClick(async () => {
+                    beforeReset?.();
+                    await this.update({ [key]: DEFAULT_SETTINGS[key] });
+                    this.display();
+                }),
+        );
+    }
+
+    private addNumberSetting(options: NumberSettingOptions): void {
+        const {
+            key,
+            isValid = (value) => value >= 1,
+            parse = (text) => Number.parseInt(text),
+            format = String,
+        } = options;
+        const debouncer = this.debouncer();
+
+        const setting = new Setting(this.containerEl).setName(options.name);
+        if (options.desc) setting.setDesc(options.desc);
+        setting.addText((text) =>
+            text.setValue(format(this.plugin.data.settings[key])).onChange((input) =>
+                debouncer.run(async () => {
+                    const value = parse(input);
+                    if (Number.isNaN(value)) {
+                        new Notice(t("VALID_NUMBER_WARNING"));
+                    } else if (!isValid(value)) {
+                        new Notice(options.warning);
+                        text.setValue(format(this.plugin.data.settings[key]));
+                    } else {
+                        await this.update({ [key]: value });
+                    }
+                }),
+            ),
+        );
+        this.addResetButton(setting, key, () => debouncer.cancel());
+    }
+
     display(): void {
         const { containerEl } = this;
+        const settings = this.plugin.data.settings;
 
         containerEl.empty();
 
-        const header = containerEl.createEl("h1", { text: `${t("SETTINGS_HEADER")}` });
+        const header = containerEl.createEl("h1", { text: t("SETTINGS_HEADER") });
         header.addClass("sr-centered");
 
         containerEl.createDiv().innerHTML = t("CHECK_WIKI", {
             wiki_url: "https://www.stephenmwangi.com/obsidian-spaced-repetition/",
         });
 
-        new Setting(containerEl)
-            .setName(t("FOLDERS_TO_IGNORE"))
-            .setDesc(t("FOLDERS_TO_IGNORE_DESC"))
-            .addTextArea((text) =>
-                text
-                    .setValue(this.plugin.data.settings.noteFoldersToIgnore.join("\n"))
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            this.plugin.data.settings.noteFoldersToIgnore = value
-                                .split(/\n+/)
-                                .map((v) => v.trim())
-                                .filter((v) => v);
-                            await this.plugin.savePluginData();
-                            await this.plugin.sync();
-                        });
-                    }),
-            );
-
-        containerEl.createEl("h3", { text: `${t("NOTES")}` });
-
-        new Setting(containerEl)
-            .setName(t("TAGS_TO_REVIEW"))
-            .setDesc(t("TAGS_TO_REVIEW_DESC"))
-            .addTextArea((text) =>
-                text
-                    .setValue(this.plugin.data.settings.tagsToReview.join(" "))
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            this.plugin.data.settings.tagsToReview = parseTagList(value);
-                            await this.plugin.savePluginData();
-                            await this.plugin.sync();
-                        });
-                    }),
-            );
-
-        new Setting(containerEl)
-            .setName(t("OPEN_RANDOM_NOTE"))
-            .setDesc(t("OPEN_RANDOM_NOTE_DESC"))
-            .addToggle((toggle) =>
-                toggle
-                    .setValue(this.plugin.data.settings.openRandomNote)
-                    .onChange(async (value) => {
-                        this.plugin.data.settings.openRandomNote = value;
-                        await this.plugin.savePluginData();
-                    }),
-            );
-
-        new Setting(containerEl).setName("Schedule During Weekend").addToggle((toggle) =>
-            toggle.setValue(this.plugin.data.settings.scheduleWeekends).onChange(async (value) => {
-                this.plugin.data.settings.scheduleWeekends = value;
-                await this.plugin.savePluginData();
+        this.addListSetting(
+            t("FOLDERS_TO_IGNORE"),
+            t("FOLDERS_TO_IGNORE_DESC"),
+            settings.noteFoldersToIgnore.join("\n"),
+            (text) => ({
+                noteFoldersToIgnore: text
+                    .split(/\n+/)
+                    .map((v) => v.trim())
+                    .filter((v) => v),
             }),
         );
 
-        new Setting(containerEl).setName(t("AUTO_NEXT_NOTE")).addToggle((toggle) =>
-            toggle.setValue(this.plugin.data.settings.autoNextNote).onChange(async (value) => {
-                this.plugin.data.settings.autoNextNote = value;
-                await this.plugin.savePluginData();
-            }),
+        containerEl.createEl("h3", { text: t("NOTES") });
+
+        this.addListSetting(
+            t("TAGS_TO_REVIEW"),
+            t("TAGS_TO_REVIEW_DESC"),
+            settings.tagsToReview.join(" "),
+            (text) => ({ tagsToReview: parseTagList(text) }),
         );
 
-        new Setting(containerEl)
-            .setName(t("DISABLE_FILE_MENU_REVIEW_OPTIONS"))
-            .setDesc(t("DISABLE_FILE_MENU_REVIEW_OPTIONS_DESC"))
-            .addToggle((toggle) =>
-                toggle
-                    .setValue(this.plugin.data.settings.disableFileMenuReviewOptions)
-                    .onChange(async (value) => {
-                        this.plugin.data.settings.disableFileMenuReviewOptions = value;
-                        await this.plugin.savePluginData();
-                    }),
-            );
+        this.addToggle(t("OPEN_RANDOM_NOTE"), t("OPEN_RANDOM_NOTE_DESC"), "openRandomNote");
+        this.addToggle("Schedule During Weekend", null, "scheduleWeekends");
+        this.addToggle(t("AUTO_NEXT_NOTE"), null, "autoNextNote");
+        this.addToggle(
+            t("DISABLE_FILE_MENU_REVIEW_OPTIONS"),
+            t("DISABLE_FILE_MENU_REVIEW_OPTIONS_DESC"),
+            "disableFileMenuReviewOptions",
+        );
 
-        new Setting(containerEl)
-            .setName(t("MAX_N_DAYS_REVIEW_QUEUE"))
-            .addText((text) =>
-                text
-                    .setValue(this.plugin.data.settings.maxNDaysNotesReviewQueue.toString())
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            const numValue: number = Number.parseInt(value);
-                            if (!isNaN(numValue)) {
-                                if (numValue < 1) {
-                                    new Notice(t("MIN_ONE_DAY"));
-                                    text.setValue(
-                                        this.plugin.data.settings.maxNDaysNotesReviewQueue.toString(),
-                                    );
-                                    return;
-                                }
-
-                                this.plugin.data.settings.maxNDaysNotesReviewQueue = numValue;
-                                await this.plugin.savePluginData();
-                            } else {
-                                new Notice(t("VALID_NUMBER_WARNING"));
-                            }
-                        });
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.maxNDaysNotesReviewQueue =
-                            DEFAULT_SETTINGS.maxNDaysNotesReviewQueue;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
+        this.addNumberSetting({
+            key: "maxNDaysNotesReviewQueue",
+            name: t("MAX_N_DAYS_REVIEW_QUEUE"),
+            warning: t("MIN_ONE_DAY"),
+        });
 
         new Setting(containerEl)
             .setName(t("DEFAULT_NOTE_TYPE"))
@@ -221,497 +249,134 @@ export class SRSettingTab extends PluginSettingTab {
                     .addOption("standard", t("DEFAULT_NOTE_TYPE_STANDARD"))
                     .addOption("geometric", t("DEFAULT_NOTE_TYPE_GEOMETRIC"))
                     .addOption("periodic", t("DEFAULT_NOTE_TYPE_PERIODIC"))
-                    .setValue(this.plugin.data.settings.defaultNoteType)
-                    .onChange(async (value: string) => {
-                        this.plugin.data.settings.defaultNoteType = value as NoteTypeDefault;
-                        await this.plugin.savePluginData();
-                    }),
+                    .setValue(settings.defaultNoteType)
+                    .onChange((value) =>
+                        this.update({ defaultNoteType: value as NoteTypeDefault }),
+                    ),
             );
 
-        new Setting(containerEl)
-            .setName("High interval threshold")
-            .setDesc(
-                "Minimum interval (in days) for notes to appear in 'Review High-Interval Notes' command.",
-            )
-            .addText((text) =>
-                text
-                    .setValue(this.plugin.data.settings.highIntervalThreshold.toString())
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            const numValue: number = Number.parseInt(value);
-                            if (!isNaN(numValue)) {
-                                if (numValue < 1) {
-                                    new Notice("Value must be at least 1");
-                                    text.setValue(
-                                        this.plugin.data.settings.highIntervalThreshold.toString(),
-                                    );
-                                    return;
-                                }
+        this.addNumberSetting({
+            key: "highIntervalThreshold",
+            name: "High interval threshold",
+            desc: "Minimum interval (in days) for notes to appear in 'Review High-Interval Notes' command.",
+            warning: "Value must be at least 1",
+        });
+        this.addNumberSetting({
+            key: "mostOverdueThreshold",
+            name: "Most overdue threshold",
+            desc: "Minimum days overdue for notes to appear in 'Review Most Overdue Notes' command.",
+            warning: "Value must be at least 1",
+        });
 
-                                this.plugin.data.settings.highIntervalThreshold = numValue;
-                                await this.plugin.savePluginData();
-                            } else {
-                                new Notice(t("VALID_NUMBER_WARNING"));
-                            }
-                        });
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.highIntervalThreshold =
-                            DEFAULT_SETTINGS.highIntervalThreshold;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
+        containerEl.createEl("h3", { text: t("UI_PREFERENCES") });
 
-        new Setting(containerEl)
-            .setName("Most overdue threshold")
-            .setDesc(
-                "Minimum days overdue for notes to appear in 'Review Most Overdue Notes' command.",
-            )
-            .addText((text) =>
-                text
-                    .setValue(this.plugin.data.settings.mostOverdueThreshold.toString())
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            const numValue: number = Number.parseInt(value);
-                            if (!isNaN(numValue)) {
-                                if (numValue < 1) {
-                                    new Notice("Value must be at least 1");
-                                    text.setValue(
-                                        this.plugin.data.settings.mostOverdueThreshold.toString(),
-                                    );
-                                    return;
-                                }
+        this.addToggle(
+            t("INITIALLY_EXPAND_SUBDECKS_IN_TREE"),
+            t("INITIALLY_EXPAND_SUBDECKS_IN_TREE_DESC"),
+            "initiallyExpandAllSubdecksInTree",
+        );
+        this.addToggle(
+            t("DUE_TODAY_SHOW_NEW_NOTES"),
+            t("DUE_TODAY_SHOW_NEW_NOTES_DESC"),
+            "dueTodayShowNewNotes",
+        );
 
-                                this.plugin.data.settings.mostOverdueThreshold = numValue;
-                                await this.plugin.savePluginData();
-                            } else {
-                                new Notice(t("VALID_NUMBER_WARNING"));
-                            }
-                        });
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.mostOverdueThreshold =
-                            DEFAULT_SETTINGS.mostOverdueThreshold;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
+        containerEl.createEl("h3", { text: t("AUTO_MARK_REVIEWED_HEADER") });
 
-        containerEl.createEl("h3", { text: `${t("UI_PREFERENCES")}` });
+        this.addToggle(
+            t("AUTO_MARK_REVIEWED_STANDARD"),
+            t("AUTO_MARK_REVIEWED_STANDARD_DESC"),
+            "autoMarkReviewedStandard",
+        );
+        this.addToggle(
+            t("AUTO_MARK_REVIEWED_PERIODIC"),
+            t("AUTO_MARK_REVIEWED_PERIODIC_DESC"),
+            "autoMarkReviewedPeriodic",
+        );
+        this.addToggle(
+            t("AUTO_MARK_REVIEWED_GEOMETRIC"),
+            t("AUTO_MARK_REVIEWED_GEOMETRIC_DESC"),
+            "autoMarkReviewedGeometric",
+        );
+        this.addNumberSetting({
+            key: "autoMarkReviewedThresholdDays",
+            name: t("AUTO_MARK_REVIEWED_THRESHOLD"),
+            desc: t("AUTO_MARK_REVIEWED_THRESHOLD_DESC"),
+            warning: t("AUTO_MARK_REVIEWED_THRESHOLD_MIN_WARNING"),
+        });
+        this.addNumberSetting({
+            key: "autoMarkReviewedDueDateThresholdDays",
+            name: t("AUTO_MARK_REVIEWED_DUE_DATE_THRESHOLD"),
+            desc: t("AUTO_MARK_REVIEWED_DUE_DATE_THRESHOLD_DESC"),
+            warning: t("AUTO_MARK_REVIEWED_THRESHOLD_MIN_WARNING"),
+        });
 
-        new Setting(containerEl)
-            .setName(t("INITIALLY_EXPAND_SUBDECKS_IN_TREE"))
-            .setDesc(t("INITIALLY_EXPAND_SUBDECKS_IN_TREE_DESC"))
-            .addToggle((toggle) =>
-                toggle
-                    .setValue(this.plugin.data.settings.initiallyExpandAllSubdecksInTree)
-                    .onChange(async (value) => {
-                        this.plugin.data.settings.initiallyExpandAllSubdecksInTree = value;
-                        await this.plugin.savePluginData();
-                    }),
-            );
-
-        new Setting(containerEl)
-            .setName(t("DUE_TODAY_SHOW_NEW_NOTES"))
-            .setDesc(t("DUE_TODAY_SHOW_NEW_NOTES_DESC"))
-            .addToggle((toggle) =>
-                toggle
-                    .setValue(this.plugin.data.settings.dueTodayShowNewNotes)
-                    .onChange(async (value) => {
-                        this.plugin.data.settings.dueTodayShowNewNotes = value;
-                        await this.plugin.savePluginData();
-                    }),
-            );
-
-        containerEl.createEl("h3", { text: `${t("AUTO_MARK_REVIEWED_HEADER")}` });
-
-        new Setting(containerEl)
-            .setName(t("AUTO_MARK_REVIEWED_STANDARD"))
-            .setDesc(t("AUTO_MARK_REVIEWED_STANDARD_DESC"))
-            .addToggle((toggle) =>
-                toggle
-                    .setValue(this.plugin.data.settings.autoMarkReviewedStandard)
-                    .onChange(async (value) => {
-                        this.plugin.data.settings.autoMarkReviewedStandard = value;
-                        await this.plugin.savePluginData();
-                    }),
-            );
-
-        new Setting(containerEl)
-            .setName(t("AUTO_MARK_REVIEWED_PERIODIC"))
-            .setDesc(t("AUTO_MARK_REVIEWED_PERIODIC_DESC"))
-            .addToggle((toggle) =>
-                toggle
-                    .setValue(this.plugin.data.settings.autoMarkReviewedPeriodic)
-                    .onChange(async (value) => {
-                        this.plugin.data.settings.autoMarkReviewedPeriodic = value;
-                        await this.plugin.savePluginData();
-                    }),
-            );
-
-        new Setting(containerEl)
-            .setName(t("AUTO_MARK_REVIEWED_GEOMETRIC"))
-            .setDesc(t("AUTO_MARK_REVIEWED_GEOMETRIC_DESC"))
-            .addToggle((toggle) =>
-                toggle
-                    .setValue(this.plugin.data.settings.autoMarkReviewedGeometric)
-                    .onChange(async (value) => {
-                        this.plugin.data.settings.autoMarkReviewedGeometric = value;
-                        await this.plugin.savePluginData();
-                    }),
-            );
-
-        new Setting(containerEl)
-            .setName(t("AUTO_MARK_REVIEWED_THRESHOLD"))
-            .setDesc(t("AUTO_MARK_REVIEWED_THRESHOLD_DESC"))
-            .addText((text) =>
-                text
-                    .setValue(this.plugin.data.settings.autoMarkReviewedThresholdDays.toString())
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            const numValue: number = Number.parseInt(value);
-                            if (!isNaN(numValue)) {
-                                if (numValue < 1) {
-                                    new Notice(t("AUTO_MARK_REVIEWED_THRESHOLD_MIN_WARNING"));
-                                    text.setValue(
-                                        this.plugin.data.settings.autoMarkReviewedThresholdDays.toString(),
-                                    );
-                                    return;
-                                }
-
-                                this.plugin.data.settings.autoMarkReviewedThresholdDays = numValue;
-                                await this.plugin.savePluginData();
-                            } else {
-                                new Notice(t("VALID_NUMBER_WARNING"));
-                            }
-                        });
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.autoMarkReviewedThresholdDays =
-                            DEFAULT_SETTINGS.autoMarkReviewedThresholdDays;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
-
-        new Setting(containerEl)
-            .setName(t("AUTO_MARK_REVIEWED_DUE_DATE_THRESHOLD"))
-            .setDesc(t("AUTO_MARK_REVIEWED_DUE_DATE_THRESHOLD_DESC"))
-            .addText((text) =>
-                text
-                    .setValue(
-                        this.plugin.data.settings.autoMarkReviewedDueDateThresholdDays.toString(),
-                    )
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            const numValue: number = Number.parseInt(value);
-                            if (!isNaN(numValue)) {
-                                if (numValue < 1) {
-                                    new Notice(t("AUTO_MARK_REVIEWED_THRESHOLD_MIN_WARNING"));
-                                    text.setValue(
-                                        this.plugin.data.settings.autoMarkReviewedDueDateThresholdDays.toString(),
-                                    );
-                                    return;
-                                }
-
-                                this.plugin.data.settings.autoMarkReviewedDueDateThresholdDays =
-                                    numValue;
-                                await this.plugin.savePluginData();
-                            } else {
-                                new Notice(t("VALID_NUMBER_WARNING"));
-                            }
-                        });
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.autoMarkReviewedDueDateThresholdDays =
-                            DEFAULT_SETTINGS.autoMarkReviewedDueDateThresholdDays;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
-
-        containerEl.createEl("h3", { text: `${t("ALGORITHM")}` });
+        containerEl.createEl("h3", { text: t("ALGORITHM") });
         containerEl.createDiv().innerHTML = t("CHECK_ALGORITHM_WIKI", {
             algo_url: "https://www.stephenmwangi.com/obsidian-spaced-repetition/algorithms/",
         });
 
-        new Setting(containerEl)
-            .setName(t("BASE_EASE"))
-            .setDesc(t("BASE_EASE_DESC"))
-            .addText((text) =>
-                text.setValue(this.plugin.data.settings.baseEase.toString()).onChange((value) => {
-                    applySettingsUpdate(async () => {
-                        const numValue: number = Number.parseInt(value);
-                        if (!isNaN(numValue)) {
-                            if (numValue < 130) {
-                                new Notice(t("BASE_EASE_MIN_WARNING"));
-                                text.setValue(this.plugin.data.settings.baseEase.toString());
-                                return;
-                            }
+        this.addNumberSetting({
+            key: "baseEase",
+            name: t("BASE_EASE"),
+            desc: t("BASE_EASE_DESC"),
+            warning: t("BASE_EASE_MIN_WARNING"),
+            isValid: (value) => value >= 130,
+        });
 
-                            this.plugin.data.settings.baseEase = numValue;
-                            await this.plugin.savePluginData();
-                        } else {
-                            new Notice(t("VALID_NUMBER_WARNING"));
-                        }
-                    });
-                }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.baseEase = DEFAULT_SETTINGS.baseEase;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
-
-        new Setting(containerEl)
+        const lapses = new Setting(containerEl)
             .setName(t("LAPSE_INTERVAL_CHANGE"))
             .setDesc(t("LAPSE_INTERVAL_CHANGE_DESC"))
             .addSlider((slider) =>
                 slider
                     .setLimits(1, 99, 1)
-                    .setValue(this.plugin.data.settings.lapsesIntervalChange * 100)
+                    .setValue(settings.lapsesIntervalChange * 100)
                     .setDynamicTooltip()
-                    .onChange(async (value: number) => {
-                        this.plugin.data.settings.lapsesIntervalChange = value / 100;
-                        await this.plugin.savePluginData();
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.lapsesIntervalChange =
-                            DEFAULT_SETTINGS.lapsesIntervalChange;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
+                    .onChange((value) => this.update({ lapsesIntervalChange: value / 100 })),
+            );
+        this.addResetButton(lapses, "lapsesIntervalChange");
 
-        new Setting(containerEl)
-            .setName(t("EASY_BONUS"))
-            .setDesc(t("EASY_BONUS_DESC"))
-            .addText((text) =>
-                text
-                    .setValue((this.plugin.data.settings.easyBonus * 100).toString())
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            const numValue: number = Number.parseInt(value) / 100;
-                            if (!isNaN(numValue)) {
-                                if (numValue < 1.0) {
-                                    new Notice(t("EASY_BONUS_MIN_WARNING"));
-                                    text.setValue(
-                                        (this.plugin.data.settings.easyBonus * 100).toString(),
-                                    );
-                                    return;
-                                }
+        this.addNumberSetting({
+            key: "easyBonus",
+            name: t("EASY_BONUS"),
+            desc: t("EASY_BONUS_DESC"),
+            warning: t("EASY_BONUS_MIN_WARNING"),
+            // Stored as a factor, shown as a percentage
+            parse: (text) => Number.parseInt(text) / 100,
+            format: (value) => String(Math.round(value * 100)),
+        });
+        this.addNumberSetting({
+            key: "maximumInterval",
+            name: t("MAX_INTERVAL"),
+            desc: t("MAX_INTERVAL_DESC"),
+            warning: t("MAX_INTERVAL_MIN_WARNING"),
+        });
+        this.addNumberSetting({
+            key: "geometricNoteFactor",
+            name: t("GEOMETRIC_NOTE_FACTOR"),
+            desc: t("GEOMETRIC_NOTE_FACTOR_DESC"),
+            warning: t("GEOMETRIC_NOTE_FACTOR_MIN_WARNING"),
+            isValid: (value) => value > 1.01,
+            parse: Number.parseFloat,
+        });
+        this.addNumberSetting({
+            key: "geometricNoteFirstReviewInterval",
+            name: t("GEOMETRIC_NOTE_FIRST_REVIEW_INTERVAL"),
+            desc: t("GEOMETRIC_NOTE_FIRST_REVIEW_INTERVAL_DESC"),
+            warning: t("GEOMETRIC_NOTE_FIRST_REVIEW_INTERVAL_MIN_WARNING"),
+        });
+        this.addNumberSetting({
+            key: "periodicNoteDefaultInterval",
+            name: t("PERIODIC_NOTE_DEFAULT_INTERVAL"),
+            desc: t("PERIODIC_NOTE_DEFAULT_INTERVAL_DESC"),
+            warning: t("PERIODIC_NOTE_DEFAULT_INTERVAL_MIN_WARNING"),
+        });
 
-                                this.plugin.data.settings.easyBonus = numValue;
-                                await this.plugin.savePluginData();
-                            } else {
-                                new Notice(t("VALID_NUMBER_WARNING"));
-                            }
-                        });
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.easyBonus = DEFAULT_SETTINGS.easyBonus;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
-
-        new Setting(containerEl)
-            .setName(t("MAX_INTERVAL"))
-            .setDesc(t("MAX_INTERVAL_DESC"))
-            .addText((text) =>
-                text
-                    .setValue(this.plugin.data.settings.maximumInterval.toString())
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            const numValue: number = Number.parseInt(value);
-                            if (!isNaN(numValue)) {
-                                if (numValue < 1) {
-                                    new Notice(t("MAX_INTERVAL_MIN_WARNING"));
-                                    text.setValue(
-                                        this.plugin.data.settings.maximumInterval.toString(),
-                                    );
-                                    return;
-                                }
-
-                                this.plugin.data.settings.maximumInterval = numValue;
-                                await this.plugin.savePluginData();
-                            } else {
-                                new Notice(t("VALID_NUMBER_WARNING"));
-                            }
-                        });
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.maximumInterval =
-                            DEFAULT_SETTINGS.maximumInterval;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
-
-        new Setting(containerEl)
-            .setName(t("GEOMETRIC_NOTE_FACTOR"))
-            .setDesc(t("GEOMETRIC_NOTE_FACTOR_DESC"))
-            .addText((text) =>
-                text
-                    .setValue(this.plugin.data.settings.geometricNoteFactor.toString())
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            const numValue: number = Number.parseFloat(value);
-                            if (!isNaN(numValue)) {
-                                if (numValue <= 1.01) {
-                                    new Notice(t("GEOMETRIC_NOTE_FACTOR_MIN_WARNING"));
-                                    text.setValue(
-                                        this.plugin.data.settings.geometricNoteFactor.toString(),
-                                    );
-                                    return;
-                                }
-
-                                this.plugin.data.settings.geometricNoteFactor = numValue;
-                                await this.plugin.savePluginData();
-                            } else {
-                                new Notice(t("VALID_NUMBER_WARNING"));
-                            }
-                        });
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.geometricNoteFactor =
-                            DEFAULT_SETTINGS.geometricNoteFactor;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
-
-        new Setting(containerEl)
-            .setName(t("GEOMETRIC_NOTE_FIRST_REVIEW_INTERVAL"))
-            .setDesc(t("GEOMETRIC_NOTE_FIRST_REVIEW_INTERVAL_DESC"))
-            .addText((text) =>
-                text
-                    .setValue(this.plugin.data.settings.geometricNoteFirstReviewInterval.toString())
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            const numValue: number = Number.parseInt(value);
-                            if (!isNaN(numValue)) {
-                                if (numValue < 1) {
-                                    new Notice(
-                                        t("GEOMETRIC_NOTE_FIRST_REVIEW_INTERVAL_MIN_WARNING"),
-                                    );
-                                    text.setValue(
-                                        this.plugin.data.settings.geometricNoteFirstReviewInterval.toString(),
-                                    );
-                                    return;
-                                }
-
-                                this.plugin.data.settings.geometricNoteFirstReviewInterval =
-                                    numValue;
-                                await this.plugin.savePluginData();
-                            } else {
-                                new Notice(t("VALID_NUMBER_WARNING"));
-                            }
-                        });
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.geometricNoteFirstReviewInterval =
-                            DEFAULT_SETTINGS.geometricNoteFirstReviewInterval;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
-
-        new Setting(containerEl)
-            .setName(t("PERIODIC_NOTE_DEFAULT_INTERVAL"))
-            .setDesc(t("PERIODIC_NOTE_DEFAULT_INTERVAL_DESC"))
-            .addText((text) =>
-                text
-                    .setValue(this.plugin.data.settings.periodicNoteDefaultInterval.toString())
-                    .onChange((value) => {
-                        applySettingsUpdate(async () => {
-                            const numValue: number = Number.parseInt(value);
-                            if (!isNaN(numValue)) {
-                                if (numValue < 1) {
-                                    new Notice(t("PERIODIC_NOTE_DEFAULT_INTERVAL_MIN_WARNING"));
-                                    text.setValue(
-                                        this.plugin.data.settings.periodicNoteDefaultInterval.toString(),
-                                    );
-                                    return;
-                                }
-
-                                this.plugin.data.settings.periodicNoteDefaultInterval = numValue;
-                                await this.plugin.savePluginData();
-                            } else {
-                                new Notice(t("VALID_NUMBER_WARNING"));
-                            }
-                        });
-                    }),
-            )
-            .addExtraButton((button) => {
-                button
-                    .setIcon("reset")
-                    .setTooltip(t("RESET_DEFAULT"))
-                    .onClick(async () => {
-                        this.plugin.data.settings.periodicNoteDefaultInterval =
-                            DEFAULT_SETTINGS.periodicNoteDefaultInterval;
-                        await this.plugin.savePluginData();
-                        this.display();
-                    });
-            });
-
-        containerEl.createEl("h3", { text: `${t("LOGGING")}` });
+        containerEl.createEl("h3", { text: t("LOGGING") });
         new Setting(containerEl).setName(t("DISPLAY_DEBUG_INFO")).addToggle((toggle) =>
-            toggle.setValue(this.plugin.data.settings.showDebugMessages).onChange(async (value) => {
+            toggle.setValue(settings.showDebugMessages).onChange(async (value) => {
                 setLogDebugMode(value);
-                this.plugin.data.settings.showDebugMessages = value;
-                await this.plugin.savePluginData();
+                await this.update({ showDebugMessages: value });
             }),
         );
     }
