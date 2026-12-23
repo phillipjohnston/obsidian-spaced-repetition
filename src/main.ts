@@ -16,29 +16,23 @@ import { log_debug, setLogDebugMode } from "src/logger";
 
 import { SRSettingTab, SRSettings, DEFAULT_SETTINGS } from "src/settings";
 import { DueTodayView, DUE_TODAY_VIEW_TYPE } from "src/due-today-view";
-import {
-    ReviewResponse,
-    calculateDueDate,
-    doubleInterval,
-    schedule,
-    generatePostponeInterval,
-} from "src/scheduling";
+import { ReviewResponse } from "src/scheduling";
+import { ReviewOutcome, computeReview } from "src/review";
 import { ReviewDeck, SchedNote, noteTypeFromEase } from "src/review-deck";
 import { ReviewDeckSelectionModal } from "src/deck-modal";
 import { RescheduleOptions, formatDate, planDates, selectBacklog } from "src/reschedule";
 import { RescheduleBacklogModal } from "src/reschedule-modal";
 import {
-    DUE_DATE_FORMATS,
     NO_REBALANCE_TAG,
-    hasScheduling,
+    dueToUnix,
     isPathIgnored,
     isPathInFolder,
     matchingReviewTags,
+    readScheduling,
 } from "src/note-utils";
 import { t } from "src/lang/helpers";
 import { appIcon } from "src/icons/appicon";
 import { ReviewCache, CachedNote, CachedScheduling, CACHE_VERSION } from "src/cache";
-import type { Moment } from "moment";
 
 interface PluginData {
     settings: SRSettings;
@@ -60,14 +54,15 @@ function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-function parseDue(due: unknown): number {
-    return window.moment(String(due), DUE_DATE_FORMATS).valueOf();
-}
+/** Thrown inside a frontmatter edit to leave the note untouched. */
+class EditAborted extends Error {}
 
 function toSchedNote(file: TFile, scheduling: CachedScheduling): SchedNote {
     return {
         note: file,
-        dueUnix: parseDue(scheduling.srDue),
+        // An unreadable due date counts as due now, so the note gets seen. (NaN
+        // would break the due-date ordering of the whole deck.)
+        dueUnix: dueToUnix(scheduling.srDue) ?? 0,
         ease: scheduling.srEase,
         noteType: scheduling.noteType,
         interval: scheduling.srInterval,
@@ -501,17 +496,14 @@ export default class SRPlugin extends Plugin {
             fileCachedData.frontmatter ?? {};
         const tags = getAllTags(fileCachedData) ?? [];
 
-        let scheduling: CachedScheduling | null = null;
-        if (hasScheduling(frontmatter)) {
-            const ease = Number(frontmatter["sr-ease"]);
-            scheduling = {
-                srDue: String(frontmatter["sr-due"]),
-                srInterval: Number(frontmatter["sr-interval"]),
-                srEase: ease,
-                noteType: noteTypeFromEase(ease),
-                rebalance: !tags.includes(NO_REBALANCE_TAG),
-            };
-        }
+        const current = readScheduling(frontmatter);
+        const scheduling: CachedScheduling | null = current && {
+            srDue: current.due,
+            srInterval: current.interval,
+            srEase: current.ease,
+            noteType: noteTypeFromEase(current.ease),
+            rebalance: !tags.includes(NO_REBALANCE_TAG),
+        };
 
         return {
             path: file.path,
@@ -603,133 +595,88 @@ export default class SRPlugin extends Plugin {
 
     // Reviewing
 
-    /** Interval/ease for a note's first review, or null if `sr-type` is invalid. */
-    private initialScheduling(
-        frontmatter: Record<string, unknown>,
-    ): { interval: number; ease: number } | null {
-        const settings = this.data.settings;
-        const srType = frontmatter["sr-type"] ?? settings.defaultNoteType;
+    /**
+     * Edit a note's frontmatter from its content on disk (the metadata cache can
+     * lag behind). If `edit` throws, the note is left untouched and the error is
+     * passed on.
+     */
+    private async editFrontmatter<T>(
+        file: TFile,
+        edit: (frontmatter: Record<string, unknown>) => T,
+    ): Promise<T> {
+        let result!: T;
+        this.markSelfWrite(file.path);
+        try {
+            await this.app.fileManager.processFrontMatter(
+                file,
+                (frontmatter: Record<string, unknown>) => {
+                    result = edit(frontmatter);
+                },
+            );
+        } catch (error) {
+            this.selfWrites.delete(file.path);
+            throw error;
+        }
+        return result;
+    }
 
-        if (srType === "geometric") {
-            return { interval: 1, ease: -settings.geometricNoteFactor };
+    private reportEditError(file: TFile, error: unknown): void {
+        if (!(error instanceof EditAborted)) {
+            console.error(`[Note Review] Could not update ${file.path}`, error);
+            new Notice(`Could not update "${file.basename}": ${errorMessage(error)}`);
+        } else if (error.message) {
+            new Notice(error.message);
         }
-        if (srType === "periodic") {
-            const interval = Object.prototype.hasOwnProperty.call(frontmatter, "sr-interval")
-                ? Number(frontmatter["sr-interval"])
-                : settings.periodicNoteDefaultInterval;
-            return { interval, ease: 0 };
-        }
-        if (srType === "standard") {
-            return { interval: 1, ease: settings.baseEase };
-        }
-        return null;
     }
 
     async saveReviewResponse(
         note: TFile,
         response: ReviewResponse,
-        autoAdvance = true,
+        trigger: "user" | "edit" = "user",
     ): Promise<void> {
         if (this.isFileIgnored(note.path)) {
             new Notice(t("NOTE_IN_IGNORED_FOLDER"));
             return;
         }
 
-        const fileCachedData = this.app.metadataCache.getFileCache(note) ?? {};
-        const frontmatter: FrontMatterCache | Record<string, unknown> =
-            fileCachedData.frontmatter ?? {};
-        const tags = getAllTags(fileCachedData) ?? [];
-
-        if (matchingReviewTags(tags, this.data.settings.tagsToReview).length === 0) {
+        const tags = getAllTags(this.app.metadataCache.getFileCache(note) ?? {}) ?? [];
+        const reviewTags = matchingReviewTags(tags, this.data.settings.tagsToReview);
+        if (reviewTags.length === 0) {
             new Notice(t("PLEASE_TAG_NOTE"));
             return;
         }
 
-        const now = Date.now();
-        const noteIsNew = !hasScheduling(frontmatter);
-        let ease: number;
-        let interval: number;
-        let delayBeforeReview = 0;
-
-        if (noteIsNew) {
-            const initial = this.initialScheduling(frontmatter);
-            if (!initial) {
-                new Notice("sr-type attribute can only be standard, geometric or periodic");
-                return;
-            }
-            ({ interval, ease } = initial);
-        } else {
-            interval = Number(frontmatter["sr-interval"]);
-            ease = Number(frontmatter["sr-ease"]);
-            delayBeforeReview = now - parseDue(frontmatter["sr-due"]);
-        }
-
-        const scheduleWeekends = this.data.settings.scheduleWeekends;
-        let due: Moment;
-        if (response === ReviewResponse.Postpone || response === ReviewResponse.PostponeLong) {
-            // Jitter the postponement so postponed notes don't all land on the
-            // same day. The note's own interval is left untouched.
-            //  - Postpone: 10 days base, [-5, 5] variation
-            //  - PostponeLong: 25 days base, [-7, 7] variation
-            const postponeInterval =
-                response === ReviewResponse.Postpone
-                    ? generatePostponeInterval(interval, 10, 5)
-                    : generatePostponeInterval(interval, 25, 7);
-            due = calculateDueDate(postponeInterval, scheduleWeekends);
-            log_debug("Postponing for " + postponeInterval + " days");
-        } else if (
-            response === ReviewResponse.DoubleInterval ||
-            response === ReviewResponse.DoubleIntervalSchedule
-        ) {
-            interval = doubleInterval(interval, this.data.settings.maximumInterval);
-            due = calculateDueDate(interval, scheduleWeekends);
-            log_debug("Doubling interval to " + interval + " days");
-        } else {
-            ({ interval, ease } = schedule(
-                response,
-                interval,
-                ease,
-                delayBeforeReview,
-                this.data.settings,
-                this.dueDatesHistogram(now),
-            ));
-
-            // Jitter first-time and geometric notes so they don't stack up on the
-            // same days (geometric notes progress on identical sequences). The
-            // jitter affects the due date only, not the stored interval.
-            let intervalWithJitter = interval;
-            if (noteIsNew || ease < 0) {
-                const variationWindow = ease < 0 ? 10 : 5;
-                const jitter = Math.round(Math.random() * variationWindow);
-                log_debug("Adding jitter to note schedule: " + jitter);
-                intervalWithJitter = interval + jitter;
-            }
-            due = calculateDueDate(intervalWithJitter, scheduleWeekends);
-        }
-
-        const dueString = due.format("YYYY-MM-DD");
-        // Postponing (and a plain interval doubling) doesn't count as a review
-        const marksReviewed = !(
-            response === ReviewResponse.Postpone ||
-            response === ReviewResponse.PostponeLong ||
-            response === ReviewResponse.DoubleInterval
-        );
         const todayString = today();
+        const dueDates = this.dueDatesHistogram();
+        let outcome: ReviewOutcome;
+        try {
+            outcome = await this.editFrontmatter(note, (fm) => {
+                // Reviewed while this edit was still being indexed
+                if (trigger === "edit" && fm["reviewed"] === todayString) throw new EditAborted();
 
-        this.markSelfWrite(note.path);
-        await this.app.fileManager.processFrontMatter(note, (fm) => {
-            fm["sr-interval"] = interval;
-            fm["sr-due"] = dueString;
-            fm["sr-ease"] = ease;
-            if (marksReviewed) {
-                fm["reviewed"] = todayString;
-            }
-        });
+                const result = computeReview(fm, response, this.data.settings, dueDates);
+                if (!result) {
+                    throw new EditAborted(
+                        "sr-type attribute can only be standard, geometric or periodic",
+                    );
+                }
+                fm["sr-interval"] = result.interval;
+                fm["sr-due"] = result.due;
+                fm["sr-ease"] = result.ease;
+                if (result.marksReviewed) {
+                    fm["reviewed"] = todayString;
+                }
+                return result;
+            });
+        } catch (error) {
+            this.reportEditError(note, error);
+            return;
+        }
 
         // A postponement blocks auto-review for the rest of the day; a real
         // review clears it.
         const wasPostponed = note.path in this.data.postponedOn;
-        if (!marksReviewed) {
+        if (!outcome.marksReviewed) {
             this.data.postponedOn[note.path] = todayString;
             await this.savePluginData();
         } else if (wasPostponed) {
@@ -739,13 +686,18 @@ export default class SRPlugin extends Plugin {
 
         // Update cache and decks right away (the metadata event arrives later)
         if (this.cache) {
-            const cached = this.buildCachedNote(note);
-            cached.scheduling = {
-                srDue: dueString,
-                srInterval: interval,
-                srEase: ease,
-                noteType: noteTypeFromEase(ease),
-                rebalance: !tags.includes(NO_REBALANCE_TAG),
+            const cached: CachedNote = {
+                path: note.path,
+                tags,
+                reviewTags,
+                scheduling: {
+                    srDue: outcome.due,
+                    srInterval: outcome.interval,
+                    srEase: outcome.ease,
+                    noteType: noteTypeFromEase(outcome.ease),
+                    rebalance: !tags.includes(NO_REBALANCE_TAG),
+                },
+                mtime: note.stat.mtime,
             };
             this.cache.notes[note.path] = cached;
             this.updateNoteInDecks(note.path, cached);
@@ -757,7 +709,7 @@ export default class SRPlugin extends Plugin {
 
         const deck = this.getDeck(this.lastSelectedReviewDeck);
         if (
-            autoAdvance &&
+            trigger === "user" &&
             this.data.settings.autoNextNote &&
             deck &&
             deck.lastOpened === note.path &&
@@ -768,13 +720,20 @@ export default class SRPlugin extends Plugin {
     }
 
     async resetNoteReview(note: TFile): Promise<void> {
-        await this.app.fileManager.processFrontMatter(note, (frontmatter) => {
-            for (const key of Object.keys(frontmatter)) {
-                if (key.startsWith("sr-")) {
-                    delete frontmatter[key];
+        // Goes through editFrontmatter so the reset isn't taken for a user edit,
+        // which would auto-review the note and schedule it again straight away.
+        try {
+            await this.editFrontmatter(note, (frontmatter) => {
+                for (const key of Object.keys(frontmatter)) {
+                    if (key.startsWith("sr-")) {
+                        delete frontmatter[key];
+                    }
                 }
-            }
-        });
+            });
+        } catch (error) {
+            this.reportEditError(note, error);
+            return;
+        }
 
         new Notice(t("NOTE_RESET"));
     }
@@ -1007,7 +966,8 @@ export default class SRPlugin extends Plugin {
                   ? settings.autoMarkReviewedPeriodic
                   : settings.autoMarkReviewedStandard;
 
-        if (!hasScheduling(frontmatter)) {
+        const scheduling = readScheduling(frontmatter);
+        if (!scheduling) {
             // Never-reviewed note: interval/due thresholds don't apply, since a
             // new note is always due.
             const srType = String(frontmatter["sr-type"] ?? settings.defaultNoteType);
@@ -1015,26 +975,25 @@ export default class SRPlugin extends Plugin {
             if (!typeEnabled(srType)) return;
 
             log_debug(`[AutoMarkReviewed] First review on edit for new note ${file.path}`);
-            await this.saveReviewResponse(file, ReviewResponse.Good, false);
+            await this.saveReviewResponse(file, ReviewResponse.Good, "edit");
             return;
         }
 
-        const interval = Number(frontmatter["sr-interval"]);
-        const ease = Number(frontmatter["sr-ease"]);
+        const { due, interval, ease } = scheduling;
         const type = ease < 0 ? "geometric" : ease === 0 ? "periodic" : "standard";
         if (!typeEnabled(type)) return;
 
         if (interval > settings.autoMarkReviewedThresholdDays) return;
 
         const daysUntilDue = window
-            .moment(String(frontmatter["sr-due"]), DUE_DATE_FORMATS)
+            .moment(dueToUnix(due) ?? 0)
             .diff(window.moment().startOf("day"), "days");
         if (daysUntilDue > settings.autoMarkReviewedDueDateThresholdDays) return;
 
         log_debug(
             `[AutoMarkReviewed] Good review on edit for ${file.path} (interval=${interval}, daysUntilDue=${daysUntilDue})`,
         );
-        await this.saveReviewResponse(file, ReviewResponse.Good, false);
+        await this.saveReviewResponse(file, ReviewResponse.Good, "edit");
     }
 
     // Plugin data & views

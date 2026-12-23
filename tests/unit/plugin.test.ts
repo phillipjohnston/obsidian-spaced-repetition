@@ -255,10 +255,106 @@ describe("auto-review on edit", () => {
         expect(plugin.data.postponedOn).toEqual({});
     });
 
+    test("resetting the active note doesn't immediately review it again", async () => {
+        const app = new App();
+        const file = app.addNote("note.md", {
+            tags: ["#review"],
+            frontmatter: scheduled("2024-01-01"),
+        });
+        const plugin = await start(app, { autoMarkReviewedStandard: true });
+        app.workspace.activeFile = file;
+
+        await run(plugin, "srs-note-review-reset");
+        await settle();
+
+        expect(app.frontmatter("note.md")).toEqual({});
+        expect(plugin.reviewDecks["#review"].newNotes.map((f) => f.path)).toEqual(["note.md"]);
+    });
+
     test("only today's postponements are kept when the plugin loads", async () => {
         const app = new App();
         const plugin = await start(app, {}, { postponedOn: { a: TODAY, b: "2024-01-09" } });
         expect(plugin.data.postponedOn).toEqual({ a: TODAY });
+    });
+});
+
+describe("protecting frontmatter", () => {
+    test("a damaged due date is repaired by a review, not spread to other fields", async () => {
+        const app = new App();
+        const file = app.addNote("note.md", {
+            tags: ["#review"],
+            frontmatter: { "sr-due": null, "sr-interval": 10, "sr-ease": 250 },
+        });
+        const plugin = await start(app);
+        app.workspace.activeFile = file;
+
+        await run(plugin, "srs-note-review-good");
+        expect(app.frontmatter("note.md")).toEqual({
+            "sr-due": "2024-02-04",
+            "sr-interval": 25,
+            "sr-ease": 250,
+            reviewed: TODAY,
+        });
+    });
+
+    test("a damaged due date doesn't hide other due notes", async () => {
+        const app = new App();
+        app.addNote("a.md", { tags: ["#review"], frontmatter: scheduled("2024-03-01") });
+        app.addNote("bad.md", { tags: ["#review"], frontmatter: scheduled("???") });
+        app.addNote("b.md", { tags: ["#review"], frontmatter: scheduled("2024-01-02") });
+        const plugin = await start(app);
+
+        const due = plugin.reviewDecks["#review"].dueNotes().map((sn) => sn.note.path);
+        expect(due).toEqual(["bad.md", "b.md"]);
+    });
+
+    test("a second command builds on the first even before the note is re-indexed", async () => {
+        const app = new App();
+        const file = app.addNote("note.md", {
+            tags: ["#review"],
+            frontmatter: scheduled(TODAY, 10, 0),
+        });
+        const plugin = await start(app);
+        app.workspace.activeFile = file;
+
+        await run(plugin, "srs-note-review-easy"); // 10 -> 12
+        await run(plugin, "srs-note-review-double-interval"); // 12 -> 24
+        expect(app.frontmatter("note.md")).toMatchObject({
+            "sr-interval": 24,
+            "sr-due": "2024-02-03",
+        });
+    });
+
+    test("an invalid sr-type leaves the note alone", async () => {
+        const app = new App();
+        const file = app.addNote("note.md", {
+            tags: ["#review"],
+            frontmatter: { "sr-type": "weekly" },
+        });
+        const plugin = await start(app);
+        app.workspace.activeFile = file;
+
+        await run(plugin, "srs-note-review-good");
+        expect(app.frontmatter("note.md")).toEqual({ "sr-type": "weekly" });
+        expect(Notice.messages).toEqual([
+            "sr-type attribute can only be standard, geometric or periodic",
+        ]);
+    });
+
+    test("a failed write is reported and doesn't change the schedule", async () => {
+        const app = new App();
+        const file = app.addNote("note.md", {
+            tags: ["#review"],
+            frontmatter: scheduled(TODAY),
+        });
+        const plugin = await start(app);
+        app.workspace.activeFile = file;
+        jest.spyOn(console, "error").mockImplementation(() => undefined);
+        jest.spyOn(app.fileManager, "processFrontMatter").mockRejectedValue(new Error("bad YAML"));
+
+        await run(plugin, "srs-note-review-good");
+        expect(Notice.messages).toEqual(['Could not update "note": bad YAML']);
+        expect(plugin.reviewDecks["#review"].dueCount()).toBe(1);
     });
 });
 

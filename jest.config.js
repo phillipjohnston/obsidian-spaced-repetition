@@ -14,6 +14,7 @@ module.exports = {
         "src/scheduling.ts",
         "src/review-deck.ts",
         "src/reschedule.ts",
+        "src/review.ts",
         "src/note-utils.ts",
     ],
     coveragePathIgnorePatterns: [
