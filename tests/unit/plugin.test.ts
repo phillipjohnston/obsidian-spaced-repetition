@@ -11,6 +11,7 @@ import type { ReviewCache } from "src/cache";
 import SRPlugin from "src/main";
 import { NoteTypes } from "src/review-deck";
 import type { RescheduleOptions } from "src/reschedule";
+import { ReviewResponse } from "src/scheduling";
 import type { SRSettings } from "src/settings";
 import type * as FakeObsidian from "./__mocks__/obsidian";
 
@@ -21,6 +22,7 @@ type FakeApp = InstanceType<typeof App>;
 interface PluginInternals {
     commands: Record<string, { callback: () => unknown }>;
     statusBarText: string;
+    intervals: number[];
     saveData(data: unknown): Promise<void>;
     rescheduleBacklog(options: RescheduleOptions): Promise<void>;
 }
@@ -56,7 +58,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-    for (const plugin of plugins.splice(0)) plugin.onunload();
+    for (const plugin of plugins.splice(0)) {
+        for (const id of internals(plugin).intervals) window.clearInterval(id);
+        plugin.onunload();
+    }
     jest.useRealTimers();
     jest.restoreAllMocks();
 });
@@ -558,6 +563,95 @@ describe("reschedule backlog", () => {
             expect(["2024-01-11", "2024-01-12"]).toContain(app.frontmatter(path)["sr-due"]);
         }
         expect(app.frontmatter("today.md")["sr-due"]).toBe(TODAY);
+        expect(statusBar(plugin)).toBe("All: 1 due");
+    });
+
+    const everything: RescheduleOptions = {
+        deck: "all",
+        noteType: NoteTypes.ALL,
+        days: 1,
+        includeWeekends: true,
+        minInterval: null,
+        maxInterval: null,
+    };
+
+    test("one note that can't be updated doesn't stop the rest", async () => {
+        const app = new App();
+        for (const name of ["a", "b", "c"]) {
+            app.addNote(`${name}.md`, {
+                tags: ["#review"],
+                frontmatter: scheduled("2024-01-01"),
+            });
+        }
+        const plugin = await start(app);
+        jest.spyOn(console, "error").mockImplementation(() => undefined);
+        const original = app.fileManager.processFrontMatter;
+        jest.spyOn(app.fileManager, "processFrontMatter").mockImplementation((file, fn) =>
+            file.path === "b.md" ? Promise.reject(new Error("bad YAML")) : original(file, fn),
+        );
+
+        await internals(plugin).rescheduleBacklog(everything);
+        expect(app.frontmatter("a.md")["sr-due"]).toBe("2024-01-11");
+        expect(app.frontmatter("b.md")["sr-due"]).toBe("2024-01-01");
+        expect(app.frontmatter("c.md")["sr-due"]).toBe("2024-01-11");
+        expect(Notice.messages).toContain("Rescheduled 2 notes; could not update 1: b");
+        expect(statusBar(plugin)).toBe("All: 1 due");
+    });
+
+    test("a note reviewed during the run keeps its new date", async () => {
+        const app = new App();
+        app.addNote("a.md", { tags: ["#review"], frontmatter: scheduled("2024-01-01") });
+        const b = app.addNote("b.md", { tags: ["#review"], frontmatter: scheduled("2024-01-02") });
+        const plugin = await start(app);
+
+        const running = internals(plugin).rescheduleBacklog(everything);
+        await plugin.saveReviewResponse(b as never, ReviewResponse.Postpone); // 5 days, unjittered
+        await running;
+
+        expect(app.frontmatter("a.md")["sr-due"]).toBe("2024-01-11");
+        expect(app.frontmatter("b.md")["sr-due"]).toBe("2024-01-15");
+        expect(Notice.messages).toContain(
+            "Rescheduled 1 notes; skipped 1 that changed in the meantime",
+        );
+    });
+});
+
+describe("lifecycle", () => {
+    test("nothing runs after the plugin is unloaded", async () => {
+        const app = new App();
+        app.addNote("note.md", { tags: ["#review"] });
+        const write = jest.spyOn(app.vault.adapter, "write");
+        const plugin = new SRPlugin(app as never, MANIFEST as never);
+        plugins.push(plugin);
+        await plugin.onload();
+
+        const syncing = plugin.sync(); // waiting for cache.json
+        plugin.onunload();
+        await syncing;
+        plugin.onunload();
+        expect(plugin.reviewDecks).toEqual({});
+        expect(write).not.toHaveBeenCalled();
+
+        const sync = jest.spyOn(plugin, "sync");
+        const setTimeoutSpy = jest.spyOn(window, "setTimeout");
+        for (const ready of app.workspace.layoutReadyCallbacks) ready();
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+        expect(sync).not.toHaveBeenCalled();
+    });
+
+    test("due counts roll over at midnight", async () => {
+        const app = new App();
+        app.addNote("note.md", { tags: ["#review"], frontmatter: scheduled("2024-01-11") });
+        const everyMinute: (() => void)[] = [];
+        jest.spyOn(window, "setInterval").mockImplementation(((callback: () => void) => {
+            everyMinute.push(callback);
+            return 0;
+        }) as never);
+        const plugin = await start(app);
+        expect(statusBar(plugin)).toBe("All: 0 due");
+
+        jest.setSystemTime(new Date(2024, 0, 11, 0, 0, 30));
+        for (const callback of everyMinute) callback();
         expect(statusBar(plugin)).toBe("All: 1 due");
     });
 });

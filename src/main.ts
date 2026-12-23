@@ -90,6 +90,9 @@ export default class SRPlugin extends Plugin {
     private cache: ReviewCache | null = null;
     private cacheFile!: CacheFile;
 
+    private startupTimer = 0;
+    private unloaded = false;
+
     /** Paths the plugin just wrote to, mapped to when the suppression expires. */
     private selfWrites = new Map<string, number>();
 
@@ -249,13 +252,24 @@ export default class SRPlugin extends Plugin {
         this.addSettingTab(new SRSettingTab(this.app, this));
 
         this.app.workspace.onLayoutReady(() => {
-            window.setTimeout(() => {
-                void this.sync();
-            }, 2000);
+            if (this.unloaded) return;
+            this.startupTimer = window.setTimeout(() => void this.sync(), 2000);
         });
+
+        // Notes become due at midnight without any vault event
+        let lastDay = today();
+        this.registerInterval(
+            window.setInterval(() => {
+                if (today() === lastDay) return;
+                lastDay = today();
+                this.refreshUI();
+            }, 60_000),
+        );
     }
 
     onunload(): void {
+        this.unloaded = true;
+        window.clearTimeout(this.startupTimer);
         void this.cacheFile.flush();
     }
 
@@ -398,6 +412,7 @@ export default class SRPlugin extends Plugin {
             this.cache = null;
         } else if (!this.cache) {
             const loaded = await this.cacheFile.load();
+            if (this.unloaded) return;
             // Another sync may have finished in the meantime; its cache is newer
             this.cache ??= loaded;
         }
@@ -878,14 +893,31 @@ export default class SRPlugin extends Plugin {
         const dates = planDates(notes.length, options.days, options.includeWeekends, today);
         new Notice(`Rescheduling ${notes.length} notes over ${options.days} days…`);
 
+        let changedMeanwhile = 0;
+        const failed: string[] = [];
         for (let i = 0; i < notes.length; i++) {
-            const file = notes[i].note;
+            const { note: file, dueUnix } = notes[i];
             const dueString = formatDate(dates[i]);
 
-            this.markSelfWrite(file.path);
-            await this.app.fileManager.processFrontMatter(file, (fm) => {
-                fm["sr-due"] = dueString;
-            });
+            try {
+                await this.editFrontmatter(file, (fm) => {
+                    // A long run overlaps with other work: don't overwrite a date
+                    // that has changed since the backlog was collected.
+                    const current = readScheduling(fm);
+                    if (!current || (dueToUnix(current.due) ?? 0) !== dueUnix) {
+                        throw new EditAborted();
+                    }
+                    fm["sr-due"] = dueString;
+                });
+            } catch (error) {
+                if (error instanceof EditAborted) {
+                    changedMeanwhile++;
+                } else {
+                    console.error(`[Note Review] Could not reschedule ${file.path}`, error);
+                    failed.push(file.basename);
+                }
+                continue;
+            }
 
             const cached = this.cache?.notes[file.path];
             if (cached?.scheduling) {
@@ -897,7 +929,16 @@ export default class SRPlugin extends Plugin {
 
         this.cacheFile.saveLater();
         this.refreshUI();
-        new Notice(`Rescheduled ${notes.length} notes`);
+
+        let summary = `Rescheduled ${notes.length - changedMeanwhile - failed.length} notes`;
+        if (changedMeanwhile > 0) {
+            summary += `; skipped ${changedMeanwhile} that changed in the meantime`;
+        }
+        if (failed.length > 0) {
+            summary += `; could not update ${failed.length}: ${failed.slice(0, 5).join(", ")}`;
+            if (failed.length > 5) summary += "…";
+        }
+        new Notice(summary);
     }
 
     // Auto-review on edit

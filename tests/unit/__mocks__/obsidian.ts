@@ -276,6 +276,7 @@ export class App {
 export class Plugin {
     commands: Record<string, { id: string; name: string; callback: () => unknown }> = {};
     statusBarText = "";
+    intervals: number[] = [];
     private storedData: unknown = null;
 
     constructor(
@@ -309,6 +310,10 @@ export class Plugin {
 
     addSettingTab(): void {}
     registerEvent(): void {}
+    registerInterval(id: number): number {
+        this.intervals.push(id);
+        return id;
+    }
     registerView(): void {}
 }
 
